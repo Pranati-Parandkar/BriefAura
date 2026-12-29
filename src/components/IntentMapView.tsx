@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -83,6 +83,10 @@ export const IntentMapView: React.FC<IntentMapViewProps> = ({ project }) => {
   const [selectedId, setSelectedId] = useState<string | null>(
     project.intentNodes[0]?.id || null
   );
+
+  useEffect(() => {
+    setSelectedId(project.intentNodes[0]?.id || null);
+  }, [project.id]);
 
   const flowNodes: Node[] = useMemo(() => {
     const colOffsets: Record<number, number> = { 0: 0, 1: 0, 2: 0, 3: 0 };
@@ -181,32 +185,41 @@ export const IntentMapView: React.FC<IntentMapViewProps> = ({ project }) => {
       {/* React Flow Canvas + Inspector */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
         <div className="xl:col-span-9 pixel-border pixel-shadow bg-white h-[500px] overflow-hidden">
-          <ReactFlow
-            nodes={flowNodes}
-            edges={flowEdges}
-            nodeTypes={nodeTypes}
-            onNodeClick={(_, node) => setSelectedId(node.id)}
-            fitView
-            fitViewOptions={{ padding: 0.2 }}
-            minZoom={0.4}
-            maxZoom={1.6}
-          >
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={18}
-              size={1.2}
-              color="#999999"
-            />
-            <MiniMap
-              nodeColor={(n) => {
-                const d = n.data as PixelNodeData;
-                return KIND_STYLE[d?.nodeData?.kind]?.bg || '#FFFFFF';
-              }}
-              maskColor="rgba(17,17,17,0.12)"
-              className="!border-2 !border-[#111111] !rounded-none"
-            />
-            <Controls className="!border-2 !border-[#111111] !rounded-none !shadow-none" />
-          </ReactFlow>
+          {flowNodes.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-2">
+              <p className="font-pixel text-[11px] text-[#111111]">NO INTENT NODES YET</p>
+              <p className="text-sm text-[#555555] max-w-md">
+                Re-run project discovery on a detailed brief to populate the interactive statement-to-feature map.
+              </p>
+            </div>
+          ) : (
+            <ReactFlow
+              nodes={flowNodes}
+              edges={flowEdges}
+              nodeTypes={nodeTypes}
+              onNodeClick={(_, node) => setSelectedId(node.id)}
+              fitView
+              fitViewOptions={{ padding: 0.2 }}
+              minZoom={0.4}
+              maxZoom={1.6}
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={18}
+                size={1.2}
+                color="#999999"
+              />
+              <MiniMap
+                nodeColor={(n) => {
+                  const d = n.data as PixelNodeData;
+                  return KIND_STYLE[d?.nodeData?.kind]?.bg || '#FFFFFF';
+                }}
+                maskColor="rgba(17,17,17,0.12)"
+                className="!border-2 !border-[#111111] !rounded-none"
+              />
+              <Controls className="!border-2 !border-[#111111] !rounded-none !shadow-none" />
+            </ReactFlow>
+          )}
         </div>
 
         {/* Node Inspector */}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignmentItem,
   AppView,
@@ -104,8 +104,14 @@ export default function App() {
     [projects, activeProjectId]
   );
 
+  const pendingSaveRef = useRef<{ project: BriefProject; timer: ReturnType<typeof setTimeout> } | null>(null);
+
   const persistProject = useCallback(
     async (updated: BriefProject, announce?: string) => {
+      if (pendingSaveRef.current?.project.id === updated.id) {
+        clearTimeout(pendingSaveRef.current.timer);
+        pendingSaveRef.current = null;
+      }
       setProjects((prev) => {
         const exists = prev.some((p) => p.id === updated.id);
         return exists
@@ -121,6 +127,51 @@ export default function App() {
     },
     [repo, showToast]
   );
+
+  const schedulePersistProject = useCallback(
+    (updated: BriefProject) => {
+      setProjects((prev) => {
+        const exists = prev.some((p) => p.id === updated.id);
+        return exists
+          ? prev.map((p) => (p.id === updated.id ? updated : p))
+          : [updated, ...prev];
+      });
+      if (pendingSaveRef.current) {
+        clearTimeout(pendingSaveRef.current.timer);
+      }
+      const timer = setTimeout(() => {
+        const snap = pendingSaveRef.current?.project;
+        pendingSaveRef.current = null;
+        if (snap) {
+          repo.save(snap).catch((err: any) => {
+            setErrorMessage(err?.message || 'Unable to auto-save project.');
+          });
+        }
+      }, 350);
+      pendingSaveRef.current = { project: updated, timer };
+    },
+    [repo]
+  );
+
+  const flushPendingSave = useCallback(async () => {
+    if (!pendingSaveRef.current) return;
+    const { project, timer } = pendingSaveRef.current;
+    clearTimeout(timer);
+    pendingSaveRef.current = null;
+    try {
+      await repo.save(project);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Unable to save pending edits.');
+    }
+  }, [repo]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingSaveRef.current) {
+        clearTimeout(pendingSaveRef.current.timer);
+      }
+    };
+  }, []);
 
   const handleAnalyzeNewProject = async (input: {
     title: string;
@@ -200,11 +251,12 @@ export default function App() {
     const questions = activeProject.questions.map((q) =>
       q.id === id ? { ...q, answer, answeredAt: new Date().toISOString() } : q
     );
-    persistProject({ ...activeProject, questions, status: 'clarifying' });
+    schedulePersistProject({ ...activeProject, questions, status: 'clarifying' });
   };
 
   const handleRunInterview = async (mode: 'integrate' | 'followup') => {
     if (!activeProject) return;
+    await flushPendingSave();
     setErrorMessage(null);
     setBusyLabel(
       mode === 'followup'
@@ -302,13 +354,18 @@ export default function App() {
 
   const handleUpdateAlignment = (alignment: AlignmentItem[], note?: string) => {
     if (!activeProject) return;
-    persistProject({
+    const updated: BriefProject = {
       ...activeProject,
       alignment,
       revisionHistory: note
         ? addRevision(activeProject, 'human', 'Alignment', note)
         : activeProject.revisionHistory,
-    });
+    };
+    if (note) {
+      persistProject(updated);
+    } else {
+      schedulePersistProject(updated);
+    }
   };
 
   const handleRunAlignmentCheck = async () => {
@@ -345,6 +402,7 @@ export default function App() {
 
   const handleGenerateBlueprint = async (sectionToRegenerate?: string) => {
     if (!activeProject) return;
+    await flushPendingSave();
     setErrorMessage(null);
     setBusyLabel(
       sectionToRegenerate
@@ -393,7 +451,7 @@ export default function App() {
 
   const handleUpdateBlueprint = (blueprint: Blueprint) => {
     if (!activeProject) return;
-    persistProject({
+    schedulePersistProject({
       ...activeProject,
       blueprint,
       status: 'blueprint_ready',
@@ -427,6 +485,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    await flushPendingSave();
     await logoutUser();
     setCurrentUser(null);
     setProjects([]);
@@ -503,6 +562,7 @@ export default function App() {
       onUpdateBlueprint={handleUpdateBlueprint}
       onSaveProject={async () => {
         if (!activeProject) return;
+        await flushPendingSave();
         await persistProject(
           {
             ...activeProject,

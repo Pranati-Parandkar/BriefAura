@@ -133,9 +133,76 @@
   animation: pixel-bob 2.2s steps(2, end) infinite;
 }
 
+@keyframes pixel-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.pixel-banner-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.35) 50%,
+    transparent 100%
+  );
+  animation: pixel-shimmer 2.8s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes pixel-chase {
+  0%, 24% {
+    opacity: 1;
+  }
+  25%, 100% {
+    opacity: 0.2;
+  }
+}
+
+.animate-pixel-chase-1 {
+  animation: pixel-chase 0.9s steps(1, end) infinite;
+}
+.animate-pixel-chase-2 {
+  animation: pixel-chase 0.9s steps(1, end) 0.225s infinite;
+}
+.animate-pixel-chase-3 {
+  animation: pixel-chase 0.9s steps(1, end) 0.45s infinite;
+}
+.animate-pixel-chase-4 {
+  animation: pixel-chase 0.9s steps(1, end) 0.675s infinite;
+}
+
+@keyframes pixel-stage-in {
+  0% {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-pixel-stage-in {
+  animation: pixel-stage-in 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pixel-blink,
-  .animate-pixel-bob {
+  .animate-pixel-bob,
+  .pixel-banner-shimmer::after,
+  .animate-pixel-chase-1,
+  .animate-pixel-chase-2,
+  .animate-pixel-chase-3,
+  .animate-pixel-chase-4,
+  .animate-pixel-stage-in {
     animation: none;
   }
   .pixel-btn,

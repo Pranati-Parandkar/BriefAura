@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -75,6 +75,7 @@ const NAV_ITEMS: Array<{
   accent: string;
   needsProject?: boolean;
 }> = [
+  { id: 'home', label: 'Home', accent: '#FFFFFF' },
   { id: 'dashboard', label: 'Dashboard', accent: '#FFFFFF' },
   { id: 'new-project', label: 'New Project', accent: '#FFE45E' },
   { id: 'detective', label: 'Brief Detective', accent: '#A6D900', needsProject: true },
@@ -111,6 +112,15 @@ const MODULE_VIEWS: AppView[] = [
   'what-if',
   'alignment',
   'blueprint',
+];
+
+const ANALYSIS_STAGES: Array<{ label: string; pct: number }> = [
+  { label: 'ANALYZING YOUR IDEA...', pct: 16 },
+  { label: 'EXTRACTING PROJECT REQUIREMENTS...', pct: 32 },
+  { label: 'DETECTING MISSING DETAILS...', pct: 48 },
+  { label: 'MAPPING CLIENT INTENT...', pct: 64 },
+  { label: 'GENERATING SMART QUESTIONS...', pct: 78 },
+  { label: 'PREPARING YOUR PROJECT BLUEPRINT...', pct: 90 },
 ];
 
 const SAMPLE_IDEAS = [
@@ -172,6 +182,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [newDomain, setNewDomain] = useState('Web / Software Product');
   const [newDesc, setNewDesc] = useState('');
   const [docs, setDocs] = useState<UploadedDocument[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // History filter
@@ -181,11 +192,96 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   // Health ping result
   const [pingResult, setPingResult] = useState<string | null>(null);
 
+  // Analysis banner stage rotation (estimated; never hits 100% before completion)
+  const isAnalyzingBrief = busyLabel === 'ANALYZING YOUR IDEA...';
+  const [stageIdx, setStageIdx] = useState(0);
+
+  useEffect(() => {
+    if (!isAnalyzingBrief) {
+      setStageIdx(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setStageIdx((prev) =>
+        prev < ANALYSIS_STAGES.length - 1 ? prev + 1 : prev
+      );
+    }, 2400);
+    return () => window.clearInterval(timer);
+  }, [isAnalyzingBrief]);
+
+  const renderLoadingBanner = (extraClassName: string) => {
+    if (!busyLabel) return null;
+    const activeStage = isAnalyzingBrief
+      ? ANALYSIS_STAGES[stageIdx]
+      : { label: busyLabel, pct: 60 };
+    const totalBlocks = 10;
+    const filledBlocks = Math.min(
+      totalBlocks - 1,
+      Math.max(1, Math.round((activeStage.pct / 100) * totalBlocks))
+    );
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={`pixel-border pixel-shadow bg-[#FFE45E] px-4 py-3 flex items-center justify-between gap-3 relative overflow-hidden pixel-banner-shimmer ${extraClassName}`}
+      >
+        <div className="flex items-center gap-3 min-w-0 relative z-10">
+          {/* Animated 2x2 pixel chasing indicator */}
+          <span
+            className="grid grid-cols-2 gap-[2px] w-3.5 h-3.5 shrink-0"
+            aria-hidden="true"
+          >
+            <span className="bg-[#111111] animate-pixel-chase-1" />
+            <span className="bg-[#111111] animate-pixel-chase-2" />
+            <span className="bg-[#111111] animate-pixel-chase-4" />
+            <span className="bg-[#111111] animate-pixel-chase-3" />
+          </span>
+          <span
+            key={activeStage.label}
+            className="font-pixel text-[10px] text-[#111111] truncate animate-pixel-stage-in"
+          >
+            {activeStage.label}
+          </span>
+        </div>
+
+        {/* Compact pixel progress bar on the right (capped below 100% until complete) */}
+        <div className="flex items-center gap-2 shrink-0 relative z-10">
+          {isAnalyzingBrief && (
+            <span className="hidden sm:inline font-mono-tech text-[10px] font-bold text-[#111111]">
+              ~{activeStage.pct}%
+            </span>
+          )}
+          <div className="flex items-center gap-[2px]" aria-hidden="true">
+            {Array.from({ length: totalBlocks }).map((_, idx) => {
+              const isDone = idx < filledBlocks - 1;
+              const isActive = idx === filledBlocks - 1;
+              return (
+                <span
+                  key={idx}
+                  className={`w-1.5 h-2.5 border border-[#111111] ${
+                    isDone
+                      ? 'bg-[#111111]'
+                      : isActive
+                        ? 'bg-[#111111] animate-pixel-blink'
+                        : 'bg-[#FAF9F5]/80'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const handleFileUpload = async (fileList: FileList | null) => {
     if (!fileList) return;
+    setUploadError(null);
     const loaded: UploadedDocument[] = [];
+    const skipped: string[] = [];
     for (const file of Array.from(fileList)) {
       if (file.size > 4 * 1024 * 1024) {
+        skipped.push(`${file.name} (exceeds 4MB limit)`);
         continue;
       }
       const id = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -217,7 +313,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             textContent: extracted.textContent,
           });
         } catch {
-          // Ignore unreadable docx gracefully
+          skipped.push(`${file.name} (could not read DOCX content)`);
         }
       } else if (isText) {
         const textContent = await file.text();
@@ -247,9 +343,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           kind: 'binary',
           base64Data,
         });
+      } else {
+        skipped.push(`${file.name} (unsupported file type)`);
       }
     }
-    setDocs((prev) => [...prev, ...loaded]);
+    if (skipped.length > 0) {
+      setUploadError(`Skipped: ${skipped.join(', ')}`);
+    }
+    if (loaded.length > 0) {
+      setDocs((prev) => [...prev, ...loaded].slice(0, 10));
+    }
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -639,6 +742,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   />
                 </div>
 
+                {uploadError && (
+                  <p className="pixel-border bg-[#F52232] text-white px-3 py-2 text-xs font-semibold">
+                    {uploadError}
+                  </p>
+                )}
+
                 {docs.length > 0 && (
                   <div className="space-y-1.5">
                     {docs.map((d) => (
@@ -673,13 +782,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 <button
                   type="submit"
                   disabled={Boolean(busyLabel) || newDesc.trim().length < 10}
-                  className="pixel-btn bg-[#A6D900] text-[#111111] px-6 py-4 font-pixel text-[11px] cursor-pointer"
+                  className="pixel-btn bg-[#A6D900] text-[#111111] px-6 py-4 font-pixel text-[11px] cursor-pointer shrink-0"
                 >
                   {busyLabel || 'ANALYZE WITH GEMINI AI'}
                 </button>
-                <span className="text-xs text-[#555555]">
-                  Extracts requirements, intent map, interview questions, scenarios &amp; alignment in one pass.
-                </span>
+                {isAnalyzingBrief ? (
+                  renderLoadingBanner('flex-1 min-w-[260px]')
+                ) : (
+                  <span className="text-xs text-[#555555]">
+                    Extracts requirements, intent map, interview questions, scenarios &amp; alignment in one pass.
+                  </span>
+                )}
               </div>
             </form>
           </div>
@@ -967,7 +1080,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                         fastApiBaseUrl: e.target.value,
                       })
                     }
-                    placeholder="http://localhost:8000"
+                    placeholder="Leave blank for same-origin /api (recommended on Vercel)"
                     className="w-full pixel-border bg-white px-3 py-2 font-mono-tech text-sm"
                   />
                 </div>
@@ -1031,7 +1144,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   Clear Browser Cache
                 </div>
                 <p className="text-xs text-[#555555]">
-                  Removes cached project copies in localStorage without affecting the server store.
+                  Removes any legacy local browser keys without affecting your private server workspace.
                 </p>
               </div>
               <button
@@ -1164,15 +1277,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
         {/* Main Workspace Canvas */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1220px]">
-          {/* Retro Loading Banner */}
-          {busyLabel && (
-            <div className="mb-5 pixel-border pixel-shadow bg-[#FFE45E] px-4 py-3 flex items-center gap-3">
-              <span className="inline-block w-3 h-3 bg-[#111111] animate-pixel-blink" />
-              <span className="font-pixel text-[10px] text-[#111111]">
-                {busyLabel}
-              </span>
-            </div>
-          )}
+          {/* Retro Loading Banner (shown inline beside the button on New Project during analysis) */}
+          {busyLabel && !(view === 'new-project' && isAnalyzingBrief) && renderLoadingBanner('mb-5')}
 
           {/* Error Banner */}
           {errorMessage && (

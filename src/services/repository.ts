@@ -4,7 +4,7 @@ const SETTINGS_KEY = 'briefaura_settings_v1';
 
 export const DEFAULT_SETTINGS: BackendSettings = {
   storageMode: 'local-server',
-  fastApiBaseUrl: 'http://localhost:8000',
+  fastApiBaseUrl: '',
   defaultAuthor: 'BriefAura Studio',
   includeEvidenceInPdf: true,
 };

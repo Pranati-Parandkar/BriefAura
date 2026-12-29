@@ -7,6 +7,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
 from app.core.security import (
+    ensure_utc,
     expires_in,
     hash_password,
     hash_token,
@@ -29,12 +30,20 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    identifier: str  # username or email
-    password: str
+    identifier: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(min_length=8)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
 
 
 class ResetPasswordRequest(BaseModel):
-    token: str
+    token: str = Field(min_length=8)
     newPassword: str
 
 
@@ -44,9 +53,12 @@ async def require_user(request: Request):
         raise HTTPException(status_code=401, detail="Authentication required.")
     col = collections()
     session = await col["sessions"].find_one({"tokenHash": hash_token(token)})
-    if not session or session["expiresAt"] < utcnow():
+    if not session or ensure_utc(session["expiresAt"]) < utcnow():
         raise HTTPException(status_code=401, detail="Session expired.")
-    user = await col["users"].find_one({"id": session["userId"]}, {"_id": 0, "passwordHash": 0})
+    user = await col["users"].find_one(
+        {"id": session["userId"]},
+        {"_id": 0, "passwordHash": 0, "verifyTokenHash": 0, "resetTokenHash": 0},
+    )
     if not user:
         raise HTTPException(status_code=401, detail="Account not found.")
     return user
@@ -61,6 +73,16 @@ def _set_session_cookie(response: Response, token: str):
         samesite="none" if settings.COOKIE_SECURE else "lax",
         max_age=settings.SESSION_TTL_SECONDS,
         path="/",
+    )
+
+
+def _clear_session_cookie(response: Response):
+    response.delete_cookie(
+        key=settings.SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="none" if settings.COOKIE_SECURE else "lax",
     )
 
 
@@ -107,6 +129,7 @@ async def register(payload: RegisterRequest, response: Response):
             "username": doc["username"],
             "email": doc["email"],
             "emailVerified": False,
+            "createdAt": doc["createdAt"],
         },
         "verificationSent": bool(settings.EMAIL_PROVIDER_API_KEY),
     }
@@ -119,7 +142,7 @@ async def login(payload: LoginRequest, response: Response):
     user = await col["users"].find_one({
         "$or": [{"usernameLower": ident}, {"emailLower": ident}]
     })
-    if not user or not verify_password(user["passwordHash"], payload.password):
+    if not user or not verify_password(user.get("passwordHash", ""), payload.password):
         raise HTTPException(status_code=401, detail="Invalid credentials.")
 
     raw_session = new_opaque_token()
@@ -137,6 +160,7 @@ async def login(payload: LoginRequest, response: Response):
             "username": user["username"],
             "email": user["email"],
             "emailVerified": user.get("emailVerified", False),
+            "createdAt": user.get("createdAt", ""),
         }
     }
 
@@ -146,7 +170,7 @@ async def logout(request: Request, response: Response):
     token = request.cookies.get(settings.SESSION_COOKIE_NAME)
     if token:
         await collections()["sessions"].delete_one({"tokenHash": hash_token(token)})
-    response.delete_cookie(settings.SESSION_COOKIE_NAME, path="/")
+    _clear_session_cookie(response)
     return {"ok": True}
 
 
@@ -156,9 +180,9 @@ async def me(user=Depends(require_user)):
 
 
 @router.post("/verify-email")
-async def verify_email(token: str):
+async def verify_email(payload: VerifyEmailRequest):
     res = await collections()["users"].find_one_and_update(
-        {"verifyTokenHash": hash_token(token)},
+        {"verifyTokenHash": hash_token(payload.token)},
         {"$set": {"emailVerified": True}, "$unset": {"verifyTokenHash": ""}},
     )
     if not res:
@@ -167,10 +191,10 @@ async def verify_email(token: str):
 
 
 @router.post("/forgot-password")
-async def forgot_password(email: EmailStr):
+async def forgot_password(payload: ForgotPasswordRequest):
     reset_token = new_opaque_token()
     await collections()["users"].update_one(
-        {"emailLower": str(email).strip().lower()},
+        {"emailLower": str(payload.email).strip().lower()},
         {"$set": {
             "resetTokenHash": hash_token(reset_token),
             "resetExpiresAt": expires_in(3600).isoformat(),
@@ -186,8 +210,10 @@ async def reset_password(payload: ResetPasswordRequest):
         raise HTTPException(status_code=400, detail=msg)
     col = collections()
     user = await col["users"].find_one({"resetTokenHash": hash_token(payload.token)})
-    if not user:
+    if not user or not user.get("resetExpiresAt"):
         raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
+    if ensure_utc(user["resetExpiresAt"]) < utcnow():
+        raise HTTPException(status_code=400, detail="Reset token has expired. Request a new one.")
     await col["users"].update_one(
         {"id": user["id"]},
         {"$set": {"passwordHash": hash_password(payload.newPassword)}, "$unset": {"resetTokenHash": "", "resetExpiresAt": ""}},

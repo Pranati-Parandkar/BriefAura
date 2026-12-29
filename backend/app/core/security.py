@@ -5,15 +5,27 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
-# Compact baseline set of widely compromised passwords to reject immediately
-COMPROMISED_PASSWORDS = {
-    "password1234!", "Password123!", "Qwerty123456!", "Admin123456!",
-    "Welcome1234!", "Letmein12345!", "Iloveyou123!", "1234567890Aa!",
-    "P@ssw0rd1234", "BriefAura123!", "Changeme123!", "Football123!",
+# Lowercased baseline set of widely compromised passwords to reject immediately
+COMPROMISED_PASSWORDS_LOWER = {
+    "password123!",
+    "password1234!",
+    "qwerty123456!",
+    "admin123456!",
+    "welcome1234!",
+    "letmein12345!",
+    "iloveyou123!",
+    "1234567890aa!",
+    "p@ssw0rd1234",
+    "p@ssword1234!",
+    "briefaura123!",
+    "changeme123!",
+    "football123!",
+    "sunshine123!",
+    "monkey123456!",
 }
 
 
@@ -22,14 +34,16 @@ def hash_password(plain: str) -> str:
 
 
 def verify_password(hashed: str, plain: str) -> bool:
+    if not hashed or not plain:
+        return False
     try:
         return ph.verify(hashed, plain)
-    except VerifyMismatchError:
+    except (VerifyMismatchError, InvalidHashError, VerificationError):
         return False
 
 
 def validate_password_strength(password: str) -> tuple[bool, str]:
-    if len(password) < 12:
+    if not isinstance(password, str) or len(password) < 12:
         return False, "Password must be at least 12 characters long."
     if not re.search(r"[A-Z]", password):
         return False, "Password must include at least one uppercase letter."
@@ -39,7 +53,7 @@ def validate_password_strength(password: str) -> tuple[bool, str]:
         return False, "Password must include at least one number."
     if not re.search(r"[^A-Za-z0-9]", password):
         return False, "Password must include at least one special character."
-    if password in COMPROMISED_PASSWORDS:
+    if password.lower() in COMPROMISED_PASSWORDS_LOWER:
         return False, "This password appears in common breach lists. Choose a unique passphrase."
     return True, "Strong password."
 
@@ -54,6 +68,13 @@ def hash_token(token: str) -> str:
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def ensure_utc(dt: datetime | str) -> datetime:
+    if isinstance(dt, str):
+        parsed = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def expires_in(seconds: int) -> datetime:

@@ -16,7 +16,6 @@ export function exportBlueprintToPdf(
     if (y + needed > pageHeight - 48) {
       doc.addPage();
       y = 48;
-      // Thin retro top stripe
       doc.setFillColor(17, 17, 17);
       doc.rect(0, 0, pageWidth, 8, 'F');
     }
@@ -36,12 +35,13 @@ export function exportBlueprintToPdf(
     y += 34;
   };
 
-  const addParagraph = (text: string, fontSize = 10, bold = false) => {
-    if (!text) return;
+  const addParagraph = (text: string | undefined, fontSize = 10, bold = false) => {
+    const clean = String(text ?? '').trim();
+    if (!clean) return;
     doc.setFont('helvetica', bold ? 'bold' : 'normal');
     doc.setFontSize(fontSize);
     doc.setTextColor(25, 25, 25);
-    const lines = doc.splitTextToSize(text, maxWidth);
+    const lines = doc.splitTextToSize(clean, maxWidth);
     for (const line of lines) {
       ensureSpace(16);
       doc.text(line, margin, y);
@@ -50,12 +50,18 @@ export function exportBlueprintToPdf(
     y += 4;
   };
 
-  const addBullets = (items: string[]) => {
+  const addBullets = (items: string[] | undefined) => {
+    if (!Array.isArray(items) || items.length === 0) {
+      addParagraph('None specified (TBC).', 9.5, false);
+      return;
+    }
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
     doc.setTextColor(25, 25, 25);
     for (const item of items) {
-      const lines = doc.splitTextToSize(`• ${item}`, maxWidth - 8);
+      const clean = String(item ?? '').trim();
+      if (!clean) continue;
+      const lines = doc.splitTextToSize(`• ${clean}`, maxWidth - 8);
       for (const line of lines) {
         ensureSpace(14);
         doc.text(line, margin + 6, y);
@@ -101,38 +107,51 @@ export function exportBlueprintToPdf(
 
   y = 112;
   const bp = project.blueprint;
-
+  const titleText = bp?.projectTitle || project.title || 'Untitled Project';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
   doc.setTextColor(17, 17, 17);
-  doc.text(bp?.projectTitle || project.title, margin, y);
-  y += 18;
+  const titleLines = doc.splitTextToSize(titleText, maxWidth);
+  for (const tl of titleLines) {
+    ensureSpace(22);
+    doc.text(tl, margin, y);
+    y += 19;
+  }
+  y += 4;
 
   if (bp?.selectedScenarioName) {
     addParagraph(`Selected Delivery Path: ${bp.selectedScenarioName}`, 10, true);
   }
 
   addSectionHeader('01 / Executive Summary', [200, 244, 249]);
-  addParagraph(bp?.executiveSummary || project.executiveTakeaway || project.rawDescription);
+  addParagraph(
+    bp?.executiveSummary || project.executiveTakeaway || project.rawDescription || 'Summary TBC.'
+  );
 
-  if (bp?.problemStatement) {
-    addSectionHeader('02 / Problem Statement & Objectives', [255, 228, 94]);
-    addParagraph(bp.problemStatement);
-    if (bp.objectives.length > 0) {
+  if (bp?.problemStatement || (bp?.objectives && bp.objectives.length > 0) || (bp?.targetUsers && bp.targetUsers.length > 0)) {
+    addSectionHeader('02 / Problem Statement, Users & Objectives', [255, 228, 94]);
+    if (bp?.problemStatement) addParagraph(bp.problemStatement);
+    if (Array.isArray(bp?.targetUsers) && bp.targetUsers.length > 0) {
+      addParagraph('Target Users', 10, true);
+      addBullets(bp.targetUsers);
+    }
+    if (Array.isArray(bp?.objectives) && bp.objectives.length > 0) {
+      addParagraph('Objectives', 10, true);
       addBullets(bp.objectives);
     }
   }
 
-  if (project.requirements.length > 0) {
+  const reqs = Array.isArray(project.requirements) ? project.requirements : [];
+  if (reqs.length > 0) {
     addSectionHeader('03 / Requirement Discovery Matrix', [166, 217, 0]);
     const categories: Array<{ key: string; label: string }> = [
       { key: 'confirmed', label: 'Confirmed Requirements' },
-      { key: 'inferred', label: 'Inferred Assumptions' },
-      { key: 'missing', label: 'Missing Information' },
+      { key: 'inferred', label: 'Inferred Assumptions (Require Review)' },
+      { key: 'missing', label: 'Missing Information (TBC)' },
       { key: 'conflicting', label: 'Conflicting Requirements' },
     ];
     for (const cat of categories) {
-      const list = project.requirements.filter((r) => r.category === cat.key);
+      const list = reqs.filter((r) => r.category === cat.key);
       if (list.length === 0) continue;
       addParagraph(`${cat.label} (${list.length})`, 10, true);
       addBullets(
@@ -160,46 +179,68 @@ export function exportBlueprintToPdf(
     addParagraph('Non-Functional', 10, true);
     addBullets(bp.nonFunctionalRequirements);
 
-    if (bp.constraintsAndDependencies && bp.constraintsAndDependencies.length > 0) {
+    if (Array.isArray(bp.constraintsAndDependencies) && bp.constraintsAndDependencies.length > 0) {
       addSectionHeader('06 / Constraints & Dependencies', [255, 112, 181]);
       addBullets(bp.constraintsAndDependencies);
     }
 
     addSectionHeader('07 / Architecture & User Flows', [255, 112, 181]);
-    addParagraph(bp.architectureNotes);
-    if (bp.suggestedStack.length > 0) {
+    addParagraph(bp.architectureNotes || 'Architecture notes TBC.');
+    if (Array.isArray(bp.suggestedStack) && bp.suggestedStack.length > 0) {
       addParagraph(`Suggested Stack: ${bp.suggestedStack.join(', ')}`, 9.5, true);
     }
-    if (bp.userFlows.length > 0) {
+    if (Array.isArray(bp.userFlows) && bp.userFlows.length > 0) {
       addBullets(bp.userFlows);
     }
 
     addSectionHeader('08 / Delivery Milestones', [255, 228, 94]);
-    for (const m of bp.milestones) {
-      addParagraph(`${m.phase} (${m.duration})`, 10, true);
-      addBullets(m.deliverables);
+    const milestones = Array.isArray(bp.milestones) ? bp.milestones : [];
+    if (milestones.length === 0) {
+      addParagraph('Milestones TBC.', 9.5, false);
+    } else {
+      for (const m of milestones) {
+        addParagraph(`${m.phase || 'Phase'} (${m.duration || 'TBC'})`, 10, true);
+        addBullets(m.deliverables);
+      }
     }
 
-    addSectionHeader('09 / Risks, Acceptance & Unresolved Questions', [200, 244, 249]);
-    addBullets(bp.risksAndMitigations.map((r) => `Risk: ${r.risk} — Mitigation: ${r.mitigation}`));
+    addSectionHeader('09 / Risks, Acceptance & Unresolved Questions (TBC)', [200, 244, 249]);
+    const risks = Array.isArray(bp.risksAndMitigations) ? bp.risksAndMitigations : [];
+    if (risks.length > 0) {
+      addBullets(risks.map((r) => `Risk: ${r.risk} — Mitigation: ${r.mitigation}`));
+    }
     addParagraph('Acceptance Criteria', 10, true);
     addBullets(bp.acceptanceCriteria);
-    if (bp.unresolvedQuestions && bp.unresolvedQuestions.length > 0) {
-      addParagraph('Unresolved Questions', 10, true);
-      addBullets(bp.unresolvedQuestions);
-    }
   }
 
-  const answered = project.questions.filter((q) => q.answer && q.answer.trim());
+  // Always surface unresolved blueprint questions AND unanswered interview questions clearly marked [TBC]
+  const questions = Array.isArray(project.questions) ? project.questions : [];
+  const unansweredQs = questions.filter((q) => !q.answer || !q.answer.trim());
+  const bpUnresolved = Array.isArray(bp?.unresolvedQuestions) ? bp.unresolvedQuestions : [];
+  const allTbc = [
+    ...bpUnresolved.map((q) => (q.toUpperCase().includes('TBC') ? q : `[TBC] ${q}`)),
+    ...unansweredQs.map((q) => `[TBC] ${q.id}: ${q.question}`),
+  ];
+  if (allTbc.length > 0) {
+    if (!bp) {
+      addSectionHeader('Unresolved Questions (TBC)', [245, 34, 50]);
+    } else {
+      addParagraph('Unresolved Questions — Clearly Marked TBC', 10, true);
+    }
+    addBullets(allTbc);
+  }
+
+  const answered = questions.filter((q) => q.answer && q.answer.trim());
   if (answered.length > 0) {
     addSectionHeader('Appendix / Clarification Decisions', [240, 240, 240]);
     addBullets(answered.map((q) => `Q: ${q.question}  →  A: ${q.answer}`));
   }
 
-  if (project.alignment.length > 0) {
+  const alignment = Array.isArray(project.alignment) ? project.alignment : [];
+  if (alignment.length > 0) {
     addSectionHeader('Appendix / Client–Developer Alignment', [255, 228, 94]);
     addBullets(
-      project.alignment.map(
+      alignment.map(
         (a) =>
           `${a.topic}: Client expects "${a.clientExpectation}" | Dev hears "${a.developerInterpretation}" → Agreed: ${a.agreedResolution}`
       )
@@ -223,7 +264,7 @@ export function exportBlueprintToPdf(
   const slug = (bp?.projectTitle || project.title || 'briefaura-blueprint')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
+    .replace(/^-|-$/g, '') || 'briefaura-blueprint';
   doc.save(`${slug}-blueprint.pdf`);
 }
 
@@ -232,54 +273,72 @@ export function blueprintToMarkdown(project: BriefProject): string {
   if (!bp) {
     return `# ${project.title}\n\n${project.rawDescription}`;
   }
+  const questions = Array.isArray(project.questions) ? project.questions : [];
+  const unresolved = [
+    ...(Array.isArray(bp.unresolvedQuestions) ? bp.unresolvedQuestions : []).map((q) =>
+      q.toUpperCase().includes('TBC') ? q : `[TBC] ${q}`
+    ),
+    ...questions
+      .filter((q) => !q.answer || !q.answer.trim())
+      .map((q) => `[TBC] ${q.id}: ${q.question}`),
+  ];
+
   const lines: string[] = [
-    `# ${bp.projectTitle}`,
+    `# ${bp.projectTitle || project.title}`,
     '',
     `> Generated with BriefAura — From Messy Ideas to Clear Projects.`,
     '',
     `## Executive Summary`,
-    bp.executiveSummary,
+    bp.executiveSummary || '',
     '',
     `## Problem Statement`,
-    bp.problemStatement,
+    bp.problemStatement || '',
     '',
     `## Objectives`,
-    ...bp.objectives.map((x) => `- ${x}`),
+    ...(Array.isArray(bp.objectives) ? bp.objectives : []).map((x) => `- ${x}`),
     '',
     `## Target Users`,
-    ...bp.targetUsers.map((x) => `- ${x}`),
+    ...(Array.isArray(bp.targetUsers) ? bp.targetUsers : []).map((x) => `- ${x}`),
     '',
     `## In Scope`,
-    ...bp.scopeIn.map((x) => `- ${x}`),
+    ...(Array.isArray(bp.scopeIn) ? bp.scopeIn : []).map((x) => `- ${x}`),
     '',
     `## Out of Scope`,
-    ...bp.scopeOut.map((x) => `- ${x}`),
+    ...(Array.isArray(bp.scopeOut) ? bp.scopeOut : []).map((x) => `- ${x}`),
     '',
     `## Functional Requirements`,
-    ...bp.functionalRequirements.map((x) => `- ${x}`),
+    ...(Array.isArray(bp.functionalRequirements) ? bp.functionalRequirements : []).map((x) => `- ${x}`),
     '',
     `## Non-Functional Requirements`,
-    ...bp.nonFunctionalRequirements.map((x) => `- ${x}`),
+    ...(Array.isArray(bp.nonFunctionalRequirements) ? bp.nonFunctionalRequirements : []).map((x) => `- ${x}`),
+    '',
+    `## Constraints & Dependencies`,
+    ...(Array.isArray(bp.constraintsAndDependencies) ? bp.constraintsAndDependencies : []).map((x) => `- ${x}`),
     '',
     `## User Flows`,
-    ...bp.userFlows.map((x, idx) => `${idx + 1}. ${x}`),
+    ...(Array.isArray(bp.userFlows) ? bp.userFlows : []).map((x, idx) => `${idx + 1}. ${x}`),
     '',
     `## Architecture Notes`,
-    bp.architectureNotes,
+    bp.architectureNotes || '',
     '',
-    `**Suggested Stack:** ${bp.suggestedStack.join(', ')}`,
+    `**Suggested Stack:** ${(Array.isArray(bp.suggestedStack) ? bp.suggestedStack : []).join(', ')}`,
     '',
     `## Milestones`,
-    ...bp.milestones.flatMap((m) => [
+    ...(Array.isArray(bp.milestones) ? bp.milestones : []).flatMap((m) => [
       `### ${m.phase} (${m.duration})`,
-      ...m.deliverables.map((d) => `- ${d}`),
+      ...(Array.isArray(m.deliverables) ? m.deliverables : []).map((d) => `- ${d}`),
       '',
     ]),
     `## Risks & Mitigations`,
-    ...bp.risksAndMitigations.map((r) => `- **${r.risk}** — ${r.mitigation}`),
+    ...(Array.isArray(bp.risksAndMitigations) ? bp.risksAndMitigations : []).map(
+      (r) => `- **${r.risk}** — ${r.mitigation}`
+    ),
     '',
     `## Acceptance Criteria`,
-    ...bp.acceptanceCriteria.map((a) => `- [ ] ${a}`),
+    ...(Array.isArray(bp.acceptanceCriteria) ? bp.acceptanceCriteria : []).map((a) => `- [ ] ${a}`),
+    ...(unresolved.length > 0
+      ? ['', `## Unresolved Questions (TBC)`, ...unresolved.map((u) => `- ${u}`)]
+      : []),
   ];
   return lines.join('\n');
 }

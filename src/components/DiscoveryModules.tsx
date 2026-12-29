@@ -148,12 +148,15 @@ export const BriefDetectiveView: React.FC<BriefDetectiveProps> = ({
   };
 
   const saveEdit = (id: string) => {
+    const cleanTitle = String(editDraft.title || '').trim();
+    if (!cleanTitle) return;
     onUpdateRequirements(
       project.requirements.map((r) =>
         r.id === id
           ? {
               ...r,
               ...editDraft,
+              title: cleanTitle,
               origin: 'human_edited',
               updatedAt: new Date().toISOString(),
             }
@@ -167,9 +170,12 @@ export const BriefDetectiveView: React.FC<BriefDetectiveProps> = ({
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
-    const nextNum = project.requirements.length + 1;
+    const maxExisting = project.requirements.reduce((max, r) => {
+      const m = /^REQ-(\d+)$/i.exec(r.id);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
     const item: RequirementItem = {
-      id: `REQ-${String(nextNum).padStart(3, '0')}`,
+      id: `REQ-${String(maxExisting + 1).padStart(3, '0')}`,
       category: newCat,
       title: newTitle.trim(),
       description: newDesc.trim() || 'Added manually during discovery review.',
@@ -458,9 +464,25 @@ export const BriefDetectiveView: React.FC<BriefDetectiveProps> = ({
                               placeholder="Original client quote"
                               className="w-full pixel-border bg-white px-2.5 py-1.5 text-xs"
                             />
+                            <select
+                              aria-label={`Priority for ${item.id}`}
+                              value={editDraft.priority || item.priority}
+                              onChange={(e) =>
+                                setEditDraft((d) => ({
+                                  ...d,
+                                  priority: e.target.value as PriorityLevel,
+                                }))
+                              }
+                              className="pixel-border bg-white px-2 py-1 text-xs font-semibold"
+                            >
+                              <option value="high">High priority</option>
+                              <option value="medium">Medium priority</option>
+                              <option value="low">Low priority</option>
+                            </select>
                             <div className="flex gap-2">
                               <button
                                 type="button"
+                                disabled={!String(editDraft.title || '').trim()}
                                 onClick={() => saveEdit(item.id)}
                                 className="pixel-btn bg-[#A6D900] px-3 py-1 font-pixel text-[7px] cursor-pointer"
                               >
@@ -637,7 +659,8 @@ export const SmartInterviewView: React.FC<SmartInterviewProps> = ({
       setCopiedId(label);
       setTimeout(() => setCopiedId((prev) => (prev === label ? null : prev)), 2000);
     } catch {
-      // Clipboard blocked
+      setCopiedId(`err:${label}`);
+      setTimeout(() => setCopiedId((prev) => (prev === `err:${label}` ? null : prev)), 2500);
     }
   };
 
@@ -778,7 +801,17 @@ export const SmartInterviewView: React.FC<SmartInterviewProps> = ({
 
       {/* Question Cards */}
       <div className="space-y-4">
-        {displayed.map((q) => (
+        {displayed.length === 0 ? (
+          <div className="pixel-border bg-white p-8 text-center space-y-2">
+            <p className="font-pixel text-[10px] text-[#111111]">
+              NO QUESTIONS MATCH THIS PRIORITY FILTER
+            </p>
+            <p className="text-xs text-[#555555]">
+              Switch back to ALL or generate adaptive follow-up questions below.
+            </p>
+          </div>
+        ) : (
+        displayed.map((q) => (
           <div key={q.id} className="pixel-border pixel-shadow bg-white p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
@@ -839,7 +872,8 @@ export const SmartInterviewView: React.FC<SmartInterviewProps> = ({
               className="w-full pixel-border bg-white px-3 py-2.5 text-sm resize-y"
             />
           </div>
-        ))}
+        ))
+        )}
       </div>
 
       {/* Step Navigation */}

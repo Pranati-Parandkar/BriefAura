@@ -9,19 +9,22 @@ const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 export const SESSION_COOKIE_NAME = 'briefaura_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
-const COMPROMISED_PASSWORDS = new Set([
-  'Password123!',
-  'Password1234!',
-  'Qwerty123456!',
-  'Admin123456!',
-  'Welcome1234!',
-  'Letmein12345!',
-  'Iloveyou123!',
-  '1234567890Aa!',
-  'P@ssw0rd1234',
-  'BriefAura123!',
-  'Changeme123!',
-  'Football123!',
+const COMPROMISED_PASSWORDS_LOWER = new Set([
+  'password123!',
+  'password1234!',
+  'qwerty123456!',
+  'admin123456!',
+  'welcome1234!',
+  'letmein12345!',
+  'iloveyou123!',
+  '1234567890aa!',
+  'p@ssw0rd1234',
+  'p@ssword1234!',
+  'briefaura123!',
+  'changeme123!',
+  'football123!',
+  'sunshine123!',
+  'monkey123456!',
 ]);
 
 export interface StoredUser {
@@ -76,9 +79,15 @@ export function readUsers(): StoredUser[] {
   }
 }
 
+function writeJsonAtomic(filePath: string, data: unknown) {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+}
+
 export function writeUsers(users: StoredUser[]) {
   ensureAuthFiles();
-  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
+  writeJsonAtomic(USERS_FILE, users);
 }
 
 function readSessions(): SessionRecord[] {
@@ -93,7 +102,7 @@ function readSessions(): SessionRecord[] {
 
 function writeSessions(sessions: SessionRecord[]) {
   ensureAuthFiles();
-  fs.writeFileSync(SESSIONS_FILE, JSON.stringify(sessions, null, 2), 'utf-8');
+  writeJsonAtomic(SESSIONS_FILE, sessions);
 }
 
 export function hashPassword(plain: string): string {
@@ -103,12 +112,17 @@ export function hashPassword(plain: string): string {
 }
 
 export function verifyPassword(stored: string, plain: string): boolean {
+  if (!stored || !plain) return false;
   const [salt, expectedHex] = stored.split(':');
   if (!salt || !expectedHex) return false;
-  const actual = crypto.scryptSync(plain, salt, 64);
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (actual.length !== expected.length) return false;
-  return crypto.timingSafeEqual(actual, expected);
+  try {
+    const actual = crypto.scryptSync(plain, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function validatePasswordStrength(password: string): { ok: boolean; message: string } {
@@ -127,7 +141,7 @@ export function validatePasswordStrength(password: string): { ok: boolean; messa
   if (!/[^A-Za-z0-9]/.test(password)) {
     return { ok: false, message: 'Include at least one special character.' };
   }
-  if (COMPROMISED_PASSWORDS.has(password)) {
+  if (COMPROMISED_PASSWORDS_LOWER.has(password.toLowerCase())) {
     return {
       ok: false,
       message: 'This password appears on common breach lists. Choose a unique passphrase.',
@@ -163,7 +177,11 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    out[key] = decodeURIComponent(val);
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
   }
   return out;
 }

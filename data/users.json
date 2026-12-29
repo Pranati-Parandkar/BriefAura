@@ -1,0 +1,14 @@
+[
+  {
+    "id": "usr-0a6701062aa9babc",
+    "fullName": "Pranati Parandkar",
+    "username": "pranati_p_",
+    "usernameLower": "pranati_p_",
+    "email": "pranati.parandkar@gmail.com",
+    "emailLower": "pranati.parandkar@gmail.com",
+    "passwordHash": "6a7f722d09f7ca11cc6806958b388b2c:19b198e78e033fd54dcd3990cc79a6d99ec68995ae848bf74802a8c0326343ee1821a37758ccb1651e64e472c994c37f44c18f71e4aeed08a611b1e8e3a7c2da",
+    "emailVerified": false,
+    "verifyTokenHash": "f1bd53606f1d2fb0a08ecff66009764269356c095bd80c2a4146e97e064458fc",
+    "createdAt": "2026-12-29T13:38:29.233Z"
+  }
+]

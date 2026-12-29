@@ -54,10 +54,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [newPassword, setNewPassword] = useState('');
 
   const pwInfo = useMemo(() => scorePassword(password), [password]);
+  const resetPwInfo = useMemo(() => scorePassword(newPassword), [newPassword]);
   const strengthLabel =
     pwInfo.score <= 2 ? 'WEAK' : pwInfo.score <= 4 ? 'GOOD' : 'STRONG';
   const strengthColor =
     pwInfo.score <= 2 ? '#F52232' : pwInfo.score <= 4 ? '#FF8500' : '#A6D900';
+
+  const switchTab = (next: AuthTab) => {
+    setTab(next);
+    setError(null);
+    setNotice(null);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,10 +178,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="grid grid-cols-2 border-b-2 border-[#111111] font-pixel text-[9px]">
             <button
               type="button"
-              onClick={() => {
-                setTab('login');
-                setError(null);
-              }}
+              onClick={() => switchTab('login')}
               className={`py-3 cursor-pointer ${
                 tab === 'login' ? 'bg-[#111111] text-white' : 'bg-white hover:bg-[#FAF9F5]'
               }`}
@@ -183,10 +187,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setTab('register');
-                setError(null);
-              }}
+              onClick={() => switchTab('register')}
               className={`py-3 border-l-2 border-[#111111] cursor-pointer ${
                 tab === 'register' ? 'bg-[#111111] text-white' : 'bg-white hover:bg-[#FAF9F5]'
               }`}
@@ -243,14 +244,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <div className="flex items-center justify-between text-xs pt-1">
                   <button
                     type="button"
-                    onClick={() => setTab('forgot')}
+                    onClick={() => switchTab('forgot')}
                     className="underline font-semibold hover:text-[#397BFF] cursor-pointer"
                   >
                     Forgot password?
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTab('reset')}
+                    onClick={() => switchTab('reset')}
                     className="underline font-semibold hover:text-[#397BFF] cursor-pointer"
                   >
                     Have a reset token?
@@ -421,6 +422,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onChange={(e) => setNewPassword(e.target.value)}
                     className="w-full pixel-border bg-[#FAF9F5] px-3 py-2.5 text-sm"
                   />
+                  {newPassword.length > 0 && (
+                    <div className="mt-2 h-2 pixel-border bg-white overflow-hidden">
+                      <div
+                        className="h-full transition-all"
+                        style={{
+                          width: `${(resetPwInfo.score / 5) * 100}%`,
+                          backgroundColor:
+                            resetPwInfo.score <= 2 ? '#F52232' : resetPwInfo.score <= 4 ? '#FF8500' : '#A6D900',
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
                 <button
                   type="submit"

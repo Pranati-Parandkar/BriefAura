@@ -124,7 +124,17 @@ export const AlignmentView: React.FC<AlignmentProps> = ({
       </div>
 
       <div className="space-y-4">
-        {visible.map((item) => {
+        {visible.length === 0 ? (
+          <div className="pixel-border bg-white p-8 text-center space-y-2">
+            <p className="font-pixel text-[10px] text-[#111111]">
+              NO ALIGNMENT ITEMS MATCH THIS FILTER
+            </p>
+            <p className="text-xs text-[#555555]">
+              Switch back to ALL or click RE-CHECK ALIGNMENT to refresh expectation pairs.
+            </p>
+          </div>
+        ) : (
+        visible.map((item) => {
           const mType = item.mismatchType || 'unresolved_decision';
           const mMeta = MISMATCH_LABELS[mType];
           return (
@@ -237,7 +247,8 @@ export const AlignmentView: React.FC<AlignmentProps> = ({
               </div>
             </div>
           );
-        })}
+        })
+        )}
       </div>
     </div>
   );
@@ -596,12 +607,12 @@ export const BlueprintView: React.FC<BlueprintProps> = ({
             />
             <textarea
               rows={2}
-              value={bp.suggestedStack.join('\n')}
+              value={(bp.suggestedStack || []).join('\n')}
               onChange={(e) => updateList('suggestedStack', e.target.value)}
               className="w-full pixel-border bg-[#FAF9F5] px-3 py-2 font-mono-tech text-xs"
             />
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-              {bp.milestones.map((m, idx) => (
+              {(bp.milestones || []).map((m, idx) => (
                 <div key={idx} className="pixel-border bg-[#FAF9F5] p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-pixel text-[8px] text-[#397BFF]">
@@ -613,7 +624,7 @@ export const BlueprintView: React.FC<BlueprintProps> = ({
                   </div>
                   <div className="font-bold text-[14px] text-[#111111]">{m.phase}</div>
                   <ul className="text-xs text-[#333333] space-y-1">
-                    {m.deliverables.map((d, i) => (
+                    {(m.deliverables || []).map((d, i) => (
                       <li key={i}>• {d}</li>
                     ))}
                   </ul>

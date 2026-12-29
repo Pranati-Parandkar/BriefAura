@@ -64,6 +64,20 @@ export const RequirementSchema = z.object({
     .optional(),
 });
 
+export const RequirementPatchSchema = z
+  .object({
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().max(2000).optional(),
+    evidence: z.string().max(2000).optional(),
+    explanation: z.string().max(1000).optional(),
+    category: RequirementCategorySchema.optional(),
+    priority: PrioritySchema.optional(),
+    confirmationStatus: z.enum(['pending', 'confirmed', 'rejected']).optional(),
+    resolved: z.boolean().optional(),
+    resolutionNote: z.string().max(1000).optional(),
+  })
+  .strict();
+
 export const IntentDiscoverySchema = z.object({
   coreProblem: z.string().default(''),
   targetAudience: z.string().default(''),
@@ -234,29 +248,49 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 /** Deterministic post-processing: ID normalization, vague terms, dedupe, contradiction linking, never auto-confirm AI assumptions */
 export function validateAndEnrichRequirements(
   rawReqs: z.infer<typeof RequirementSchema>[],
-  rawDescription: string
+  rawDescription: string,
+  preserveConfirmedIds?: Set<string>
 ) {
   const kept: z.infer<typeof RequirementSchema>[] = [];
   const seenTokens: Array<{ id: string; tokens: Set<string> }> = [];
+  const usedIds = new Set<string>();
   const now = new Date().toISOString();
 
-  rawReqs.forEach((req, idx) => {
+  rawReqs.forEach((req) => {
     const tokens = tokenSet(`${req.title} ${req.description}`);
     const isDuplicate = seenTokens.some((s) => jaccard(s.tokens, tokens) >= 0.72);
     if (isDuplicate) return;
 
-    const normalizedId = `REQ-${String(kept.length + 1).padStart(3, '0')}`;
+    const candidateId = req.id ? req.id.trim().toUpperCase() : '';
+    let finalId =
+      candidateId && /^REQ-\d+$/i.test(candidateId) && !usedIds.has(candidateId)
+        ? candidateId
+        : '';
+    if (!finalId) {
+      let counter = kept.length + 1;
+      while (usedIds.has(`REQ-${String(counter).padStart(3, '0')}`)) {
+        counter += 1;
+      }
+      finalId = `REQ-${String(counter).padStart(3, '0')}`;
+    }
+    usedIds.add(finalId);
+
     const vagueTerms = detectVagueTerms(
       `${req.title} ${req.description} ${req.evidence || ''}`
     );
 
-    // CRITICAL RESPONSIBLE AI RULE: never auto-promote AI-extracted items to confirmed
+    // CRITICAL RESPONSIBLE AI RULE: never auto-promote AI-extracted items to confirmed.
+    // Only preserve 'confirmed' for IDs previously confirmed by a human reviewer.
     const confirmationStatus: 'pending' | 'confirmed' | 'rejected' =
-      req.confirmationStatus === 'rejected' ? 'rejected' : 'pending';
+      req.confirmationStatus === 'rejected'
+        ? 'rejected'
+        : preserveConfirmedIds?.has(finalId)
+          ? 'confirmed'
+          : 'pending';
 
     kept.push({
       ...req,
-      id: req.id && /^REQ-\d+/i.test(req.id) ? req.id : normalizedId,
+      id: finalId,
       evidence: req.evidence?.trim() || 'No direct quotation provided',
       explanation:
         req.explanation?.trim() ||
@@ -273,8 +307,7 @@ export function validateAndEnrichRequirements(
       origin: req.origin || 'ai_extracted',
       updatedAt: now,
     } as any);
-    seenTokens.push({ id: kept[kept.length - 1].id, tokens });
-    void idx;
+    seenTokens.push({ id: finalId, tokens });
   });
 
   // Deterministic contradiction detection across requirements
