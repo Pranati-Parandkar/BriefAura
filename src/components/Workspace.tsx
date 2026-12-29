@@ -398,7 +398,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         START A PROJECT TO USE {moduleTitle}
       </h2>
       <p className="text-sm text-[#444444] leading-relaxed">
-        Drop in a rough project idea (or pick one of your saved projects) and BriefAura will run Gemini AI discovery across all six modules.
+        Drop in a rough project idea (or pick one of your saved projects) and BriefAura will run Groq AI discovery across all six modules.
       </p>
       <div className="flex flex-wrap justify-center gap-3">
         <button
@@ -784,7 +784,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   disabled={Boolean(busyLabel) || newDesc.trim().length < 10}
                   className="pixel-btn bg-[#A6D900] text-[#111111] px-6 py-4 font-pixel text-[11px] cursor-pointer shrink-0"
                 >
-                  {busyLabel || 'ANALYZE WITH GEMINI AI'}
+                  {busyLabel || 'ANALYZE WITH GROQ AI'}
                 </button>
                 {isAnalyzingBrief ? (
                   renderLoadingBanner('flex-1 min-w-[260px]')

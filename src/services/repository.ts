@@ -114,7 +114,7 @@ export interface ProjectRepository {
   list(): Promise<BriefProject[]>;
   save(project: BriefProject): Promise<BriefProject>;
   remove(id: string): Promise<void>;
-  healthCheck(): Promise<{ ok: boolean; service: string; projectsCount?: number; geminiConfigured?: boolean }>;
+  healthCheck(): Promise<{ ok: boolean; service: string; projectsCount?: number; groqConfigured?: boolean; groqModel?: string }>;
 }
 
 export function createProjectRepository(settings: BackendSettings): ProjectRepository {

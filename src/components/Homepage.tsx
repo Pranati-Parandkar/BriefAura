@@ -425,7 +425,7 @@ export const Homepage: React.FC<HomepageProps> = ({
               <p className="text-[15px] leading-relaxed text-[#333333] max-w-[66ch] mb-6">
                 Most software projects stumble before sprint one—not because of bad code,
                 but because unspoken assumptions hide inside three-sentence briefs. BriefAura
-                pairs a playful retro pixel studio with Gemini AI analysis so teams can surface
+                pairs a playful retro pixel studio with Groq AI analysis so teams can surface
                 ambiguities, compare trade-offs, align expectations, and export a clean PDF
                 blueprint in minutes.
               </p>

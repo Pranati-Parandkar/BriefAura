@@ -1,6 +1,6 @@
 # BriefAura — Optional Python FastAPI + MongoDB Backend
 
-The running web application uses the built-in Express server (`server.ts`) for Gemini AI processing and a JSON file repository (`data/projects.json`) for zero-setup persistence.
+The running web application uses the built-in Express server (`server.ts`) for Groq AI processing and a JSON file repository (`data/projects.json`) for zero-setup persistence.
 
 When you want to connect a Python FastAPI + MongoDB backend:
 
