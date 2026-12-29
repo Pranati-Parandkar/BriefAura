@@ -44,7 +44,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
+const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
 
 const app = express();
 app.use(express.json({ limit: '15mb' }));
@@ -217,18 +217,23 @@ async function callGroqJson(params: {
   schemaHint: string;
   label: string;
   maxRetries?: number;
+  validate?: (data: any) => any;
 }): Promise<any> {
   const { apiKey, model, timeoutMs } = getGroqConfig();
   const maxRetries = params.maxRetries ?? 3;
   let lastError: any = null;
+  let retryFeedback = '';
 
   const systemContent = `${params.systemInstruction}
 
-Return ONLY a valid JSON object (no markdown fences, no commentary outside JSON) that strictly matches this structure:
+Return ONLY a valid JSON object (no markdown fences, no commentary outside JSON) that strictly includes EVERY required key and matches this structure:
 ${params.schemaHint}`;
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
+      const userContent = retryFeedback
+        ? `${params.userPrompt}\n\nPrevious attempt failed validation: ${retryFeedback}\nFix it and return the COMPLETE valid JSON object with every required field.`
+        : params.userPrompt;
       const response = await fetch(GROQ_API_URL, {
         method: 'POST',
         headers: {
@@ -240,10 +245,11 @@ ${params.schemaHint}`;
           model,
           messages: [
             { role: 'system', content: systemContent },
-            { role: 'user', content: params.userPrompt },
+            { role: 'user', content: userContent },
           ],
           response_format: { type: 'json_object' },
           temperature: 0.2,
+          max_completion_tokens: 6144,
         }),
       });
 
@@ -267,9 +273,11 @@ ${params.schemaHint}`;
 
       const payload: any = await response.json();
       const raw = payload?.choices?.[0]?.message?.content;
-      return safeJsonParse(raw, params.label);
+      const parsed = safeJsonParse(raw, params.label);
+      return params.validate ? params.validate(parsed) : parsed;
     } catch (err: any) {
       lastError = err;
+      retryFeedback = String(err?.message || '').slice(0, 600);
       const status = typeof err?.status === 'number' ? err.status : 0;
       if (status >= 400 && status < 500 && status !== 429) {
         throw err;
@@ -675,7 +683,7 @@ app.patch('/api/requirements/:reqId', requireAuth, (req: Request, res: Response)
   res.status(404).json({ error: 'Requirement not found.' });
 });
 
-// Core Groq Analysis helper
+// Core Groq Analysis helper (2 focused parallel calls for speed & complete structured output)
 async function performAnalysis(params: {
   title?: string;
   rawDescription: string;
@@ -683,36 +691,44 @@ async function performAnalysis(params: {
   clientName?: string;
   documents?: any[];
 }) {
-  const prompt = `Analyze this project request for BriefAura, an AI requirement discovery studio.
-
-Project Title: ${params.title || 'Untitled Project'}
+  const baseContext = `Project Title: ${params.title || 'Untitled Project'}
 Client / Stakeholder: ${params.clientName || 'Not specified'}
 Target Domain: ${params.targetDomain || 'Software / Digital Product'}
 Raw Description:
-${sanitizeUntrustedText(params.rawDescription, 12000)}
+${sanitizeUntrustedText(params.rawDescription, 12000)}`;
 
-Produce a deeply tailored, accurate discovery analysis grounded ONLY in the request and attached documents.
-Include:
+  const systemInstruction = `You are BriefAura, a veteran principal product strategist and systems architect. Be concrete, analytical, and honest about ambiguities. ${SECURITY_SYSTEM_CLAUSE}`;
+  const fullUserBase = buildPromptWithDocuments(baseContext, params.documents);
+
+  const CoreSchema = z.object({
+    suggestedTitle: z.string().min(1),
+    executiveTakeaway: z.string().min(1),
+    intentDiscovery: IntentDiscoverySchema,
+    requirements: z.array(z.any()).min(1),
+    intentNodes: z.array(IntentNodeSchema).min(1),
+    intentEdges: z.array(IntentEdgeSchema),
+  });
+
+  const StrategySchema = z.object({
+    questions: z.array(QuestionSchema).min(1),
+    scenarios: z.array(ScenarioSchema).min(1),
+    alignment: z.array(AlignmentSchema).min(1),
+  });
+
+  const [core, strategy] = await Promise.all([
+    callGroqJson({
+      systemInstruction,
+      userPrompt: `Analyze this project request for core discovery:\n${fullUserBase}\n
+Return:
 - suggestedTitle: crisp 3-6 word title
 - executiveTakeaway: 1-2 sentences capturing the real business intent
 - intentDiscovery: { coreProblem, targetAudience, primaryObjectives[], expectedOutcomes[], possibleFunctionalities[], unconfirmedAssumptions[] }
-- requirements: 10 to 14 distinct items spanning ALL four categories:
-  * "confirmed" (explicitly stated)
-  * "inferred" (implied assumption needing human approval)
-  * "missing" (crucial omitted details like auth, roles, payments, timeline, compliance, offline)
-  * "conflicting" (genuine tensions or contradictions between statements)
-  Include unique IDs (REQ-001, REQ-002...), verbatim "evidence" quotation from client text, and short "explanation".
-- intentNodes: 8 to 12 nodes spanning columns 0 (Original Client Statement, kind "statement"), 1 (Business Goal, kind "goal"), 2 (Proposed Feature, kind "feature"), 3 (Needs Confirmation, kind "confirmation").
-- intentEdges: 8 to 14 edges linking nodes left-to-right (from -> to).
-- questions: 5 to 6 contextual clarification questions prioritized as P0 (blocks scope), P1 (important implementation), or P2 (secondary polish), each with 3-4 concise multiple-choice options.
-- scenarios: 3 contrasting alternative project interpretations with scopeSummary, complexity ("Low"|"Medium"|"High"), timeline, teamProfile, budgetBand, included[], excluded[], dependencies[], advantages[], limitations[], tradeoffs, risks[], recommendedFor.
-- alignment: 5 client expectation vs developer interpretation pairs with mismatchType ("matching"|"missing_feature"|"technical_misunderstanding"|"scope_mismatch"|"integration_gap"|"unresolved_decision"), gapRisk, frictionReason, agreedResolution, status.`;
-
-  const parsed = await callGroqJson({
-    systemInstruction: `You are BriefAura, a veteran principal product strategist and systems architect. Be concrete, analytical, and honest about ambiguities. ${SECURITY_SYSTEM_CLAUSE}`,
-    userPrompt: buildPromptWithDocuments(prompt, params.documents),
-    label: 'project analysis',
-    schemaHint: `{
+- requirements: 10 to 12 distinct items spanning ALL four categories ("confirmed", "inferred", "missing", "conflicting"), with unique IDs (REQ-001...), verbatim "evidence" quote from client text, and short "explanation".
+- intentNodes: 8 to 10 nodes spanning columns 0 ("statement"), 1 ("goal"), 2 ("feature"), 3 ("confirmation").
+- intentEdges: 8 to 12 edges linking nodes left-to-right (from -> to).`,
+      label: 'core project discovery',
+      validate: (d) => CoreSchema.parse(d),
+      schemaHint: `{
   "suggestedTitle": "string",
   "executiveTakeaway": "string",
   "intentDiscovery": {
@@ -746,7 +762,19 @@ Include:
   ],
   "intentEdges": [
     { "from": "N1", "to": "N2", "label": "optional string" }
-  ],
+  ]
+}`,
+    }),
+    callGroqJson({
+      systemInstruction,
+      userPrompt: `Analyze this project request for Smart Interview questions, What-If delivery scenarios, and Client-Developer alignment:\n${fullUserBase}\n
+Return ALL THREE top-level arrays:
+- questions: 5 to 6 contextual clarification questions prioritized as P0, P1, or P2, each with 3-4 concise multiple-choice options.
+- scenarios: 3 contrasting alternative delivery scenarios (Lean MVP, Balanced Launch, Full Platform) with complexity ("Low"|"Medium"|"High"), timeline, teamProfile, budgetBand, included[], excluded[], dependencies[], advantages[], limitations[], tradeoffs, risks[], recommendedFor.
+- alignment: 5 client expectation vs developer interpretation pairs with mismatchType ("matching"|"missing_feature"|"technical_misunderstanding"|"scope_mismatch"|"integration_gap"|"unresolved_decision"), gapRisk, frictionReason, agreedResolution, status ("aligned"|"needs_review"|"conflict").`,
+      label: 'questions scenarios and alignment',
+      validate: (d) => StrategySchema.parse(d),
+      schemaHint: `{
   "questions": [
     {
       "id": "Q1",
@@ -792,8 +820,20 @@ Include:
     }
   ]
 }`,
+    }),
+  ]);
+
+  const validated = AnalyzeOutputSchema.parse({
+    suggestedTitle: core.suggestedTitle,
+    executiveTakeaway: core.executiveTakeaway,
+    intentDiscovery: core.intentDiscovery,
+    requirements: core.requirements,
+    intentNodes: core.intentNodes,
+    intentEdges: core.intentEdges,
+    questions: strategy.questions,
+    scenarios: strategy.scenarios,
+    alignment: strategy.alignment,
   });
-  const validated = AnalyzeOutputSchema.parse(parsed);
   const { requirements } = validateAndEnrichRequirements(
     validated.requirements,
     params.rawDescription

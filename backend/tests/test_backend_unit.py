@@ -53,7 +53,7 @@ class TestGroqServiceMocked(unittest.TestCase):
             usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         )
         mock_client.chat.completions.create.return_value = mock_completion
-        svc = GroqService(client=mock_client, model="llama-3.3-70b-versatile")
+        svc = GroqService(client=mock_client, model="openai/gpt-oss-120b")
         data, usage = svc.generate_json(system_prompt="sys", user_prompt="user")
         self.assertEqual(data["requirements"][0]["id"], "REQ-001")
         self.assertEqual(usage["total_tokens"], 15)

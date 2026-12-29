@@ -14,7 +14,7 @@ Production Python + FastAPI backend for BriefAura using:
 Configure these in Vercel Project Settings (or `.env` locally — never commit real secrets):
 
 - `GROQ_API_KEY`
-- `GROQ_MODEL` (default: `llama-3.3-70b-versatile`)
+- `GROQ_MODEL` (default: `openai/gpt-oss-120b`)
 - `MONGODB_URI`
 - `MONGODB_DB` (default: `briefaura`)
 - `SESSION_SECRET`
