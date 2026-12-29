@@ -4,13 +4,13 @@ import asyncio
 import base64
 import json
 import re
-from typing import Any, Dict, List, Set
+from typing import Any, Callable, Dict, List, Set
 
 from fastapi import APIRouter, Depends, HTTPException
 from app.api.auth import require_user
 from app.core.security import utcnow
 from app.services.document_service import fence_untrusted_doc, sanitize_untrusted
-from app.services.groq_service import GroqService
+from app.services.groq_service import GroqService, GroqServiceError
 
 router = APIRouter()
 
@@ -128,7 +128,6 @@ def _enrich_requirements(
             "rejected" if r.get("confirmationStatus") == "rejected" else "pending"
         )
         out.append({
-            **r,
             "id": req_id,
             "category": cat,
             "title": title or desc[:60],
@@ -141,7 +140,6 @@ def _enrich_requirements(
             "origin": r.get("origin") or "ai_extracted",
         })
 
-    # Deterministic contradiction check on source text
     src_lower = source_text.lower()
     for pat_a, pat_b, label in CONTRADICTION_PAIRS:
         if pat_a.search(src_lower) and pat_b.search(src_lower):
@@ -167,7 +165,7 @@ def _normalize_questions(raw: Any) -> List[Dict[str, Any]]:
         band = str(q.get("priorityBand") or "").upper()
         if band not in {"P0", "P1", "P2"}:
             band = "P0" if prio == "high" else ("P1" if prio == "medium" else "P2")
-        out.append({
+        item: Dict[str, Any] = {
             "id": str(q.get("id") or f"Q{idx + 1}"),
             "question": str(q.get("question")),
             "context": str(q.get("context") or ""),
@@ -175,8 +173,10 @@ def _normalize_questions(raw: Any) -> List[Dict[str, Any]]:
             "priorityBand": band,
             "relatedArea": str(q.get("relatedArea") or "Scope"),
             "options": [str(o) for o in (q.get("options") or []) if o][:6],
-            "answer": str(q["answer"]) if q.get("answer") else None,
-        })
+        }
+        if q.get("answer"):
+            item["answer"] = str(q["answer"])
+        out.append(item)
     return out
 
 
@@ -210,29 +210,117 @@ def _normalize_scenarios(raw: Any) -> List[Dict[str, Any]]:
     return out
 
 
-def _call_groq(system_prompt: str, user_prompt: str, schema_hint: str) -> Dict[str, Any]:
+def _normalize_alignment(raw: Any) -> List[Dict[str, Any]]:
+    valid_types = {
+        "matching",
+        "missing_feature",
+        "technical_misunderstanding",
+        "scope_mismatch",
+        "integration_gap",
+        "unresolved_decision",
+    }
+    valid_status = {"aligned", "needs_review", "conflict"}
+    out: List[Dict[str, Any]] = []
+    for idx, a in enumerate(raw if isinstance(raw, list) else []):
+        if not isinstance(a, dict) or not a.get("topic"):
+            continue
+        risk = str(a.get("gapRisk") or "medium").lower()
+        if risk not in {"high", "medium", "low"}:
+            risk = "medium"
+        mtype = str(a.get("mismatchType") or "unresolved_decision").lower()
+        if mtype not in valid_types:
+            mtype = "unresolved_decision"
+        status = str(a.get("status") or "needs_review").lower()
+        if status not in valid_status:
+            status = "needs_review"
+        out.append({
+            "id": str(a.get("id") or f"A{idx + 1}"),
+            "topic": str(a.get("topic")),
+            "mismatchType": mtype,
+            "clientExpectation": str(a.get("clientExpectation") or ""),
+            "developerInterpretation": str(a.get("developerInterpretation") or ""),
+            "gapRisk": risk,
+            "frictionReason": str(a.get("frictionReason") or ""),
+            "agreedResolution": str(a.get("agreedResolution") or ""),
+            "status": status,
+        })
+    return out
+
+
+def _normalize_intent_nodes(raw: Any) -> List[Dict[str, Any]]:
+    valid_kinds = {"statement", "goal", "feature", "confirmation", "technical", "constraint", "risk"}
+    out: List[Dict[str, Any]] = []
+    for idx, n in enumerate(raw if isinstance(raw, list) else []):
+        if not isinstance(n, dict) or not n.get("label"):
+            continue
+        kind = str(n.get("kind") or "feature").lower()
+        if kind not in valid_kinds:
+            kind = "feature"
+        try:
+            col = int(n.get("column", 0))
+        except (TypeError, ValueError):
+            col = 0
+        col = max(0, min(3, col))
+        out.append({
+            "id": str(n.get("id") or f"N{idx + 1}"),
+            "label": str(n.get("label")),
+            "kind": kind,
+            "summary": str(n.get("summary") or ""),
+            "details": str(n.get("details") or ""),
+            "column": col,
+        })
+    return out
+
+
+def _normalize_intent_edges(raw: Any, valid_node_ids: Set[str]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        src = str(e.get("from") or "").strip()
+        dst = str(e.get("to") or "").strip()
+        if not src or not dst:
+            continue
+        if valid_node_ids and (src not in valid_node_ids or dst not in valid_node_ids):
+            continue
+        edge: Dict[str, Any] = {"from": src, "to": dst}
+        if e.get("label"):
+            edge["label"] = str(e["label"])
+        out.append(edge)
+    return out
+
+
+def _require_list_fields(data: Dict[str, Any], fields: List[str]) -> Dict[str, Any]:
+    missing = [f for f in fields if not isinstance(data.get(f), list) or len(data[f]) == 0]
+    if missing:
+        raise ValueError(f"Missing or empty required arrays: {', '.join(missing)}")
+    return data
+
+
+def _call_groq(
+    system_prompt: str,
+    user_prompt: str,
+    schema_hint: str,
+    validator: Callable[[Dict[str, Any]], Any] | None = None,
+) -> Dict[str, Any]:
     svc = GroqService()
     full_system = (
         f"{system_prompt}\n\n"
-        "Return ONLY a valid JSON object (no markdown fences, no commentary) matching this structure:\n"
+        "Return ONLY a valid JSON object (no markdown fences, no commentary) including every required key:\n"
         f"{schema_hint}"
     )
-    data, _usage = svc.generate_json(system_prompt=full_system, user_prompt=user_prompt)
+    data, _usage = svc.generate_json(
+        system_prompt=full_system,
+        user_prompt=user_prompt,
+        validator=validator,
+    )
     return data if isinstance(data, dict) else {}
 
 
 def _handle_groq_error(exc: Exception) -> HTTPException:
-    msg = str(exc)
-    low = msg.lower()
-    if "groq_api_key is not configured" in low:
-        return HTTPException(status_code=400, detail=msg)
-    if "invalid api key" in low or "401" in low or "403" in low:
-        return HTTPException(status_code=401, detail="Unable to authenticate with Groq API. Verify GROQ_API_KEY in Vercel environment variables.")
-    if "rate limit" in low or "429" in low:
-        return HTTPException(status_code=429, detail="Groq API rate limit reached. Please wait a moment and try again.")
-    if "does not exist" in low or "model_not_found" in low:
-        return HTTPException(status_code=400, detail=f"Configured GROQ_MODEL is unavailable: {msg}")
-    return HTTPException(status_code=502, detail=f"Groq AI request failed: {msg}")
+    if isinstance(exc, GroqServiceError):
+        return HTTPException(status_code=exc.status_code, detail=exc.message)
+    return HTTPException(status_code=502, detail="Groq AI service failed to process the request.")
 
 
 @router.post("/analyze")
@@ -354,6 +442,7 @@ async def analyze_brief(payload: dict, user=Depends(require_user)):
                 "10-12 requirements across ALL 4 categories (confirmed/inferred/missing/conflicting), "
                 "8-10 intentNodes across columns 0..3, and 8-12 intentEdges.",
                 core_schema,
+                lambda d: _require_list_fields(d, ["requirements", "intentNodes"]),
             ),
             asyncio.to_thread(
                 _call_groq,
@@ -363,28 +452,34 @@ async def analyze_brief(payload: dict, user=Depends(require_user)):
                 "3 contrasting delivery scenarios (Lean MVP, Balanced Launch, Full Platform), "
                 "and 5 client-developer alignment items.",
                 strategy_schema,
+                lambda d: _require_list_fields(d, ["questions", "scenarios", "alignment"]),
             ),
         )
     except Exception as exc:
         raise _handle_groq_error(exc)
 
+    nodes = _normalize_intent_nodes(core.get("intentNodes"))
+    node_ids = {n["id"] for n in nodes}
+    edges = _normalize_intent_edges(core.get("intentEdges"), node_ids)
+    intent_disc = core.get("intentDiscovery") if isinstance(core.get("intentDiscovery"), dict) else {}
+
     return {
         "suggestedTitle": str(core.get("suggestedTitle") or title),
         "executiveTakeaway": str(core.get("executiveTakeaway") or ""),
-        "intentDiscovery": core.get("intentDiscovery") or {
-            "coreProblem": "",
-            "targetAudience": "",
-            "primaryObjectives": [],
-            "expectedOutcomes": [],
-            "possibleFunctionalities": [],
-            "unconfirmedAssumptions": [],
+        "intentDiscovery": {
+            "coreProblem": str(intent_disc.get("coreProblem") or ""),
+            "targetAudience": str(intent_disc.get("targetAudience") or ""),
+            "primaryObjectives": [str(x) for x in (intent_disc.get("primaryObjectives") or [])],
+            "expectedOutcomes": [str(x) for x in (intent_disc.get("expectedOutcomes") or [])],
+            "possibleFunctionalities": [str(x) for x in (intent_disc.get("possibleFunctionalities") or [])],
+            "unconfirmedAssumptions": [str(x) for x in (intent_disc.get("unconfirmedAssumptions") or [])],
         },
         "requirements": _enrich_requirements(core.get("requirements"), raw_desc),
-        "intentNodes": core.get("intentNodes") or [],
-        "intentEdges": core.get("intentEdges") or [],
+        "intentNodes": nodes,
+        "intentEdges": edges,
         "questions": _normalize_questions(strategy.get("questions")),
         "scenarios": _normalize_scenarios(strategy.get("scenarios")),
-        "alignment": strategy.get("alignment") or [],
+        "alignment": _normalize_alignment(strategy.get("alignment")),
     }
 
 
@@ -448,6 +543,9 @@ async def run_interview(payload: dict, user=Depends(require_user)):
             f"You are BriefAura Smart Interviewer. Ask sharp P0/P1/P2 discovery questions. {SECURITY_RULE}",
             user_prompt,
             schema,
+            lambda d: _require_list_fields(
+                d, ["newQuestions"] if mode == "followup" else ["updatedRequirements"]
+            ),
         )
     except Exception as exc:
         raise _handle_groq_error(exc)
@@ -496,6 +594,7 @@ async def run_scenarios(payload: dict, user=Depends(require_user)):
             f"You are BriefAura What-If Simulator. All estimates are AI suggestions, never guarantees. {SECURITY_RULE}",
             f"Generate 3 contrasting delivery scenarios for:\nProject: {title}\nIdea: {sanitize_untrusted(raw_desc)}\nRequirements: {json.dumps(requirements)}\nWhat-If Constraint: {constraint}",
             schema,
+            lambda d: _require_list_fields(d, ["scenarios"]),
         )
     except Exception as exc:
         raise _handle_groq_error(exc)
@@ -534,10 +633,11 @@ async def run_alignment(payload: dict, user=Depends(require_user)):
             f"You are BriefAura Alignment Mediator. Categorize each point accurately into matching, missing_feature, technical_misunderstanding, scope_mismatch, integration_gap, or unresolved_decision. {SECURITY_RULE}",
             f"Identify 5 to 6 client-developer alignment points for:\nProject: {title}\nDescription: {sanitize_untrusted(raw_desc)}\nRequirements: {json.dumps(requirements)}\nAnswers: {json.dumps(answered)}",
             schema,
+            lambda d: _require_list_fields(d, ["alignment"]),
         )
     except Exception as exc:
         raise _handle_groq_error(exc)
-    return {"alignment": data.get("alignment") or []}
+    return {"alignment": _normalize_alignment(data.get("alignment"))}
 
 
 @router.post("/blueprint")
@@ -593,12 +693,18 @@ async def run_blueprint(payload: dict, user=Depends(require_user)):
   "acceptanceCriteria": ["string"],
   "unresolvedQuestions": ["string"]
 }"""
+    def _validate_bp(d: Dict[str, Any]) -> Dict[str, Any]:
+        if not d.get("executiveSummary") and not d.get("functionalRequirements"):
+            raise ValueError("Blueprint response missing core sections.")
+        return d
+
     try:
         data = await asyncio.to_thread(
             _call_groq,
             f"You are BriefAura Blueprint Architect. Produce crisp, engineering-ready specifications with zero filler. {SECURITY_RULE}",
             user_prompt,
             schema,
+            _validate_bp,
         )
     except Exception as exc:
         raise _handle_groq_error(exc)
@@ -611,6 +717,28 @@ async def run_blueprint(payload: dict, user=Depends(require_user)):
             if key.lower() in target_low:
                 merged[key] = value
         final_bp = merged
+
+    final_bp["projectTitle"] = str(final_bp.get("projectTitle") or title)
+    final_bp["executiveSummary"] = str(final_bp.get("executiveSummary") or "")
+    final_bp["problemStatement"] = str(final_bp.get("problemStatement") or "")
+    final_bp["architectureNotes"] = str(final_bp.get("architectureNotes") or "")
+    for arr_key in (
+        "targetUsers",
+        "objectives",
+        "scopeIn",
+        "scopeOut",
+        "functionalRequirements",
+        "nonFunctionalRequirements",
+        "constraintsAndDependencies",
+        "userFlows",
+        "suggestedStack",
+        "milestones",
+        "risksAndMitigations",
+        "acceptanceCriteria",
+        "unresolvedQuestions",
+    ):
+        if not isinstance(final_bp.get(arr_key), list):
+            final_bp[arr_key] = []
 
     final_bp["approvedRequirementIds"] = approved_ids
     if isinstance(selected_scenario, dict) and selected_scenario.get("name"):

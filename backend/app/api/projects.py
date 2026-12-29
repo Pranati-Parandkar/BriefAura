@@ -45,6 +45,14 @@ def _sanitize_documents(docs):
     return safe
 
 
+def _clean_project_payload(payload: dict) -> dict:
+    return {
+        k: v
+        for k, v in payload.items()
+        if isinstance(k, str) and k != "_id" and not k.startswith("$") and "." not in k
+    }
+
+
 @router.get("")
 async def list_projects(user=Depends(require_user)):
     col = collections()["projects"]
@@ -54,7 +62,8 @@ async def list_projects(user=Depends(require_user)):
 @router.post("", status_code=201)
 async def create_project(payload: dict, user=Depends(require_user)):
     col = collections()["projects"]
-    project_id = str(payload.get("id") or f"proj-{secrets.token_hex(6)}").strip()
+    clean = _clean_project_payload(payload)
+    project_id = str(clean.get("id") or f"proj-{secrets.token_hex(6)}").strip()
     if not project_id or "/" in project_id or len(project_id) > 100:
         raise HTTPException(status_code=400, detail="Invalid project ID.")
     existing = await col.find_one({"id": project_id}, {"_id": 0, "ownerId": 1})
@@ -62,13 +71,13 @@ async def create_project(payload: dict, user=Depends(require_user)):
         raise HTTPException(status_code=403, detail="Access denied.")
     now = utcnow().isoformat()
     doc = {
-        **payload,
+        **clean,
         "id": project_id,
         "ownerId": user["id"],
-        "title": str(payload.get("title") or "Untitled Brief")[:200],
-        "documents": _sanitize_documents(payload.get("documents")),
+        "title": str(clean.get("title") or "Untitled Brief")[:200],
+        "documents": _sanitize_documents(clean.get("documents")),
         "updatedAt": now,
-        "createdAt": payload.get("createdAt") or now,
+        "createdAt": clean.get("createdAt") or now,
     }
     await col.update_one({"id": project_id, "ownerId": user["id"]}, {"$set": doc}, upsert=True)
     return doc
@@ -87,16 +96,19 @@ async def get_project(project_id: str, user=Depends(require_user)):
 @router.put("/{project_id}")
 async def update_project(project_id: str, payload: dict, user=Depends(require_user)):
     col = collections()["projects"]
+    if not project_id or "/" in project_id or len(project_id) > 100:
+        raise HTTPException(status_code=400, detail="Invalid project ID.")
     existing = await col.find_one({"id": project_id}, {"_id": 0})
     if existing and existing.get("ownerId") != user["id"]:
         raise HTTPException(status_code=403, detail="Access denied.")
     now = utcnow().isoformat()
+    clean = _clean_project_payload(payload)
     doc = {
         **(existing or {}),
-        **payload,
+        **clean,
         "id": project_id,
         "ownerId": user["id"],
-        "documents": _sanitize_documents(payload.get("documents", (existing or {}).get("documents"))),
+        "documents": _sanitize_documents(clean.get("documents", (existing or {}).get("documents"))),
         "updatedAt": now,
     }
     await col.update_one({"id": project_id, "ownerId": user["id"]}, {"$set": doc}, upsert=True)

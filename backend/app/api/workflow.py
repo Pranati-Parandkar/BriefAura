@@ -58,7 +58,10 @@ async def run_workflow(project_id: str, user=Depends(require_user)):
             },
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Workflow execution failed: {exc}")
+        from app.services.groq_service import GroqServiceError
+        if isinstance(exc, GroqServiceError):
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+        raise HTTPException(status_code=502, detail="Workflow execution failed. Please try again.")
     await save_checkpoint(project_id, user["id"], result)
     await _sync_project_from_state(project_id, user["id"], result)
     return {"currentStep": result.get("current_step"), "state": result}
@@ -87,7 +90,10 @@ async def resume_workflow(project_id: str, payload: dict, user=Depends(require_u
     try:
         result = await asyncio.to_thread(graph.invoke, prior)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Workflow resume failed: {exc}")
+        from app.services.groq_service import GroqServiceError
+        if isinstance(exc, GroqServiceError):
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+        raise HTTPException(status_code=502, detail="Workflow resume failed. Please try again.")
     await save_checkpoint(project_id, user["id"], result)
     await _sync_project_from_state(project_id, user["id"], result)
     return {"currentStep": result.get("current_step"), "state": result}

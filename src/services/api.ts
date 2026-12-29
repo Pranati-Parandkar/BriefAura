@@ -22,16 +22,31 @@ export interface AnalyzeResponse {
   alignment: AlignmentItem[];
 }
 
+const AI_REQUEST_TIMEOUT_MS = 90_000;
+
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'BriefAura',
-    },
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'BriefAura',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS),
+    });
+  } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new Error(
+        'The AI request timed out. Please try again with a slightly shorter brief or retry in a moment.'
+      );
+    }
+    throw new Error(
+      'Unable to reach the server. Please check your connection and try again.'
+    );
+  }
   let payload: any = null;
   try {
     payload = await res.json();
@@ -44,6 +59,9 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
         (typeof payload?.detail === 'string' ? payload.detail : '') ||
         `Request failed with status ${res.status}. Please try again.`
     );
+  }
+  if (payload === null) {
+    throw new Error('Server returned an unexpected empty response.');
   }
   return payload as T;
 }

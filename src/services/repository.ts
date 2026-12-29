@@ -35,6 +35,12 @@ const CSRF_HEADERS = {
   'X-Requested-With': 'BriefAura',
 };
 
+function readApiError(data: any, fallback: string): string {
+  if (typeof data?.error === 'string' && data.error.trim()) return data.error;
+  if (typeof data?.detail === 'string' && data.detail.trim()) return data.detail;
+  return fallback;
+}
+
 export async function fetchCurrentUser(): Promise<AuthUser | null> {
   try {
     const res = await fetch('/api/auth/me', { credentials: 'include' });
@@ -60,7 +66,7 @@ export async function registerUser(input: {
     body: JSON.stringify(input),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error || 'Registration failed.');
+  if (!res.ok) throw new Error(readApiError(data, 'Registration failed.'));
   return data;
 }
 
@@ -75,7 +81,7 @@ export async function loginUser(input: {
     body: JSON.stringify(input),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error || 'Login failed.');
+  if (!res.ok) throw new Error(readApiError(data, 'Login failed.'));
   return data;
 }
 
@@ -95,7 +101,7 @@ export async function requestPasswordReset(email: string): Promise<string> {
     body: JSON.stringify({ email }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error || 'Request failed.');
+  if (!res.ok) throw new Error(readApiError(data, 'Request failed.'));
   return data?.message || 'Reset instructions queued.';
 }
 
@@ -107,14 +113,21 @@ export async function resetUserPassword(token: string, newPassword: string): Pro
     body: JSON.stringify({ token, newPassword }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error || 'Password reset failed.');
+  if (!res.ok) throw new Error(readApiError(data, 'Password reset failed.'));
 }
 
 export interface ProjectRepository {
   list(): Promise<BriefProject[]>;
   save(project: BriefProject): Promise<BriefProject>;
   remove(id: string): Promise<void>;
-  healthCheck(): Promise<{ ok: boolean; service: string; projectsCount?: number; groqConfigured?: boolean; groqModel?: string }>;
+  healthCheck(): Promise<{
+    ok: boolean;
+    service: string;
+    projectsCount?: number;
+    groqConfigured?: boolean;
+    groqModel?: string;
+    mongoConfigured?: boolean;
+  }>;
 }
 
 export function createProjectRepository(settings: BackendSettings): ProjectRepository {
@@ -144,7 +157,7 @@ export function createProjectRepository(settings: BackendSettings): ProjectRepos
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error || 'Failed to save project.');
+        throw new Error(readApiError(err, 'Failed to save project.'));
       }
       return res.json();
     },
@@ -157,7 +170,7 @@ export function createProjectRepository(settings: BackendSettings): ProjectRepos
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error || 'Failed to delete project.');
+        throw new Error(readApiError(err, 'Failed to delete project.'));
       }
     },
 

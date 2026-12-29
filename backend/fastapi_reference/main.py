@@ -61,8 +61,11 @@ def _generate_json(prompt: str, system_instruction: str = "Output clean valid JS
         ],
         response_format={"type": "json_object"},
         temperature=0.2,
+        max_completion_tokens=6144,
     )
-    raw = (completion.choices[0].message.content or "").strip()
+    raw = (completion.choices[0].message.content or "").strip() if completion.choices else ""
+    if not raw:
+        raise HTTPException(status_code=502, detail="Empty response received from Groq.")
     if raw.startswith("```"):
         raw = raw.strip("`").removeprefix("json").strip()
     return json.loads(raw)

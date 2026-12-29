@@ -56,6 +56,7 @@ export default function App() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const busyRef = useRef(false);
 
   const repo = useMemo(() => createProjectRepository(settings), [settings]);
 
@@ -180,6 +181,8 @@ export default function App() {
     clientName: string;
     documents: UploadedDocument[];
   }) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setErrorMessage(null);
     setBusyLabel('ANALYZING YOUR IDEA...');
     try {
@@ -225,6 +228,7 @@ export default function App() {
         err?.message || 'Unable to analyze your project idea. Please try again.'
       );
     } finally {
+      busyRef.current = false;
       setBusyLabel(null);
     }
   };
@@ -255,7 +259,8 @@ export default function App() {
   };
 
   const handleRunInterview = async (mode: 'integrate' | 'followup') => {
-    if (!activeProject) return;
+    if (!activeProject || busyRef.current) return;
+    busyRef.current = true;
     await flushPendingSave();
     setErrorMessage(null);
     setBusyLabel(
@@ -296,6 +301,7 @@ export default function App() {
     } catch (err: any) {
       setErrorMessage(err?.message || 'Smart Interview failed.');
     } finally {
+      busyRef.current = false;
       setBusyLabel(null);
     }
   };
@@ -320,7 +326,8 @@ export default function App() {
   };
 
   const handleRegenerateScenarios = async (customConstraint: string) => {
-    if (!activeProject) return;
+    if (!activeProject || busyRef.current) return;
+    busyRef.current = true;
     setErrorMessage(null);
     setBusyLabel('SIMULATING ALTERNATIVE PATHS...');
     try {
@@ -348,6 +355,7 @@ export default function App() {
     } catch (err: any) {
       setErrorMessage(err?.message || 'Could not regenerate scenarios.');
     } finally {
+      busyRef.current = false;
       setBusyLabel(null);
     }
   };
@@ -369,7 +377,8 @@ export default function App() {
   };
 
   const handleRunAlignmentCheck = async () => {
-    if (!activeProject) return;
+    if (!activeProject || busyRef.current) return;
+    busyRef.current = true;
     setErrorMessage(null);
     setBusyLabel('CHECKING CLIENT-DEV ALIGNMENT...');
     try {
@@ -396,12 +405,14 @@ export default function App() {
     } catch (err: any) {
       setErrorMessage(err?.message || 'Alignment check failed.');
     } finally {
+      busyRef.current = false;
       setBusyLabel(null);
     }
   };
 
   const handleGenerateBlueprint = async (sectionToRegenerate?: string) => {
-    if (!activeProject) return;
+    if (!activeProject || busyRef.current) return;
+    busyRef.current = true;
     await flushPendingSave();
     setErrorMessage(null);
     setBusyLabel(
@@ -445,6 +456,7 @@ export default function App() {
     } catch (err: any) {
       setErrorMessage(err?.message || 'Could not generate blueprint.');
     } finally {
+      busyRef.current = false;
       setBusyLabel(null);
     }
   };
@@ -587,7 +599,10 @@ export default function App() {
       onHealthPing={async () => {
         try {
           const res = await repo.healthCheck();
-          return `Connected: ${res.service} (${res.projectsCount ?? 0} projects)`;
+          const model = res.groqModel ? ` · ${res.groqModel}` : '';
+          const groqStatus = res.groqConfigured === false ? ' · GROQ_API_KEY missing' : '';
+          const count = typeof res.projectsCount === 'number' ? ` · ${res.projectsCount} projects` : '';
+          return `Connected: ${res.service}${model}${groqStatus}${count}`;
         } catch (err: any) {
           return `Offline: ${err?.message || 'Unable to reach endpoint'}`;
         }

@@ -16,7 +16,7 @@ from app.core.security import (
     validate_password_strength,
     verify_password,
 )
-from app.database.mongo import collections
+from app.database.mongo import collections, ensure_indexes_once
 
 router = APIRouter()
 
@@ -51,6 +51,7 @@ async def require_user(request: Request):
     token = request.cookies.get(settings.SESSION_COOKIE_NAME)
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required.")
+    await ensure_indexes_once()
     col = collections()
     session = await col["sessions"].find_one({"tokenHash": hash_token(token)})
     if not session or ensure_utc(session["expiresAt"]) < utcnow():
@@ -94,6 +95,7 @@ async def register(payload: RegisterRequest, response: Response):
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
 
+    await ensure_indexes_once()
     col = collections()
     user_id = f"usr-{secrets.token_hex(8)}"
     verify_token = new_opaque_token()
@@ -137,6 +139,7 @@ async def register(payload: RegisterRequest, response: Response):
 
 @router.post("/login")
 async def login(payload: LoginRequest, response: Response):
+    await ensure_indexes_once()
     col = collections()
     ident = payload.identifier.strip().lower()
     user = await col["users"].find_one({

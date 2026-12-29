@@ -1,10 +1,13 @@
 """MongoDB Atlas connection manager and collection index initialization."""
 
+import asyncio
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ASCENDING, IndexModel
 from app.core.config import settings
 
 _client: AsyncIOMotorClient | None = None
+_indexes_ready = False
+_indexes_lock = asyncio.Lock()
 
 
 def get_client() -> AsyncIOMotorClient:
@@ -58,3 +61,15 @@ async def ensure_indexes():
     await col["alignments"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)])
     await col["blueprints"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)], unique=True, name="uniq_blueprint_project_owner")
     await col["workflow_checkpoints"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)], unique=True, name="uniq_checkpoint_project_owner")
+
+
+async def ensure_indexes_once() -> None:
+    """Idempotently initialize indexes once per warm serverless container."""
+    global _indexes_ready
+    if _indexes_ready or not settings.MONGODB_URI:
+        return
+    async with _indexes_lock:
+        if _indexes_ready:
+            return
+        await ensure_indexes()
+        _indexes_ready = True

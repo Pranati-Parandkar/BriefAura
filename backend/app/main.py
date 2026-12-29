@@ -1,10 +1,12 @@
 """BriefAura FastAPI entrypoint deployable on Vercel Python runtime."""
 
 import base64
+import logging
 import os
 import sys
 import time
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 # Ensure backend/ is on sys.path when invoked from repo root by @vercel/python
@@ -13,14 +15,30 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from app.core.config import settings
-from app.database.mongo import ensure_indexes
-from app.api import auth, brief, projects, workflow, blueprint
-from app.services.document_service import extract_docx, sanitize_untrusted
+from pymongo.errors import PyMongoError
 
-app = FastAPI(title=settings.APP_NAME, version="3.0.0")
+from app.core.config import settings
+from app.database.mongo import ensure_indexes_once
+from app.api import auth, brief, projects, workflow, blueprint
+from app.services.document_service import MAX_BYTES, extract_docx, sanitize_untrusted
+
+logger = logging.getLogger("briefaura.api")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if settings.MONGODB_URI:
+        try:
+            await ensure_indexes_once()
+        except Exception as exc:
+            logger.warning("Startup index check deferred: %s", type(exc).__name__)
+    yield
+
+
+app = FastAPI(title=settings.APP_NAME, version="3.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,6 +56,37 @@ async def http_exception_handler(_request: Request, exc: HTTPException):
         status_code=exc.status_code,
         content={"error": message, "detail": exc.detail},
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError):
+    first = exc.errors()[0] if exc.errors() else None
+    loc = ".".join(str(x) for x in first.get("loc", []) if x != "body") if first else ""
+    msg = first.get("msg", "Invalid request payload.") if first else "Invalid request payload."
+    friendly = f"{loc}: {msg}" if loc else msg
+    return JSONResponse(
+        status_code=422,
+        content={"error": friendly, "detail": friendly},
+    )
+
+
+@app.exception_handler(PyMongoError)
+async def pymongo_exception_handler(_request: Request, exc: PyMongoError):
+    logger.exception("Database error: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={"error": "Database service is temporarily unavailable. Please try again."},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception):
+    logger.exception("Unhandled server error: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=500,
+        content={"error": "An unexpected server error occurred. Please try again."},
+    )
+
 
 # Simple per-IP in-memory rate limit bucket (warm container defense; pair with edge WAF in prod)
 _RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
@@ -74,20 +123,14 @@ async def security_csrf_and_rate_limit(request: Request, call_next):
     return response
 
 
-@app.on_event("startup")
-async def on_startup():
-    if settings.MONGODB_URI:
-        await ensure_indexes()
-
-
 @app.get("/api/health")
 async def health():
     return {
         "ok": True,
         "service": "briefaura-fastapi-groq-langgraph",
         "groqModel": settings.GROQ_MODEL,
-        "groqConfigured": bool(settings.GROQ_API_KEY),
-        "mongoConfigured": bool(settings.MONGODB_URI),
+        "groqConfigured": bool(settings.GROQ_API_KEY.strip()),
+        "mongoConfigured": bool(settings.MONGODB_URI.strip()),
     }
 
 
@@ -97,8 +140,10 @@ async def extract_docx_endpoint(payload: dict, _user=Depends(auth.require_user))
     file_name = str(payload.get("fileName") or "document.docx").replace('"', "").replace("<", "").replace(">", "")[:120]
     if not b64 or not isinstance(b64, str):
         raise HTTPException(status_code=400, detail="base64Data is required.")
+    if len(b64) > (MAX_BYTES * 4 // 3) + 1024:
+        raise HTTPException(status_code=413, detail="DOCX file exceeds 5MB limit.")
     try:
-        raw = base64.b64decode(b64)
+        raw = base64.b64decode(b64, validate=True)
         text = extract_docx(raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

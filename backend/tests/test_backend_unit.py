@@ -49,7 +49,7 @@ class TestGroqServiceMocked(unittest.TestCase):
 
         mock_client = MagicMock()
         mock_completion = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content='```json\n{"requirements": [{"id": "REQ-001"}]}\n```'))],
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='```json\n{"requirements": [{"id": "REQ-001"}]}\n```'))],
             usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         )
         mock_client.chat.completions.create.return_value = mock_completion
@@ -57,6 +57,32 @@ class TestGroqServiceMocked(unittest.TestCase):
         data, usage = svc.generate_json(system_prompt="sys", user_prompt="user")
         self.assertEqual(data["requirements"][0]["id"], "REQ-001")
         self.assertEqual(usage["total_tokens"], 15)
+        call_kwargs = mock_client.chat.completions.create.call_args.kwargs
+        self.assertEqual(call_kwargs["model"], "openai/gpt-oss-120b")
+        self.assertEqual(call_kwargs["max_completion_tokens"], 6144)
+        self.assertEqual(call_kwargs["response_format"], {"type": "json_object"})
+
+
+class TestDeploymentConfigSync(unittest.TestCase):
+    def test_root_and_backend_requirements_match_with_groq_v1(self):
+        repo_root = os.path.abspath(os.path.join(BACKEND_ROOT, ".."))
+        root_req = os.path.join(repo_root, "requirements.txt")
+        back_req = os.path.join(BACKEND_ROOT, "requirements.txt")
+        self.assertTrue(os.path.exists(root_req), "Root requirements.txt must exist for Vercel")
+        with open(root_req, "r", encoding="utf-8") as f:
+            root_txt = f.read().strip()
+        with open(back_req, "r", encoding="utf-8") as f:
+            back_txt = f.read().strip()
+        self.assertEqual(root_txt, back_txt)
+        self.assertIn("groq==1.7.0", root_txt)
+        self.assertNotIn("google-genai", root_txt)
+
+    def test_vercel_json_routes_api_to_fastapi(self):
+        repo_root = os.path.abspath(os.path.join(BACKEND_ROOT, ".."))
+        with open(os.path.join(repo_root, "vercel.json"), "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertTrue(any(r.get("src") == "/api/(.*)" and r.get("dest") == "backend/app/main.py" for r in cfg.get("routes", [])))
+        self.assertNotIn("functions", cfg)  # Legacy builds and functions cannot coexist in vercel.json
 
 
 class TestLangGraphWorkflowLogic(unittest.TestCase):
