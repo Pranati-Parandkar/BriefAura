@@ -40,7 +40,9 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   }
   if (!res.ok) {
     throw new Error(
-      payload?.error || `Request failed with status ${res.status}. Please try again.`
+      payload?.error ||
+        (typeof payload?.detail === 'string' ? payload.detail : '') ||
+        `Request failed with status ${res.status}. Please try again.`
     );
   }
   return payload as T;

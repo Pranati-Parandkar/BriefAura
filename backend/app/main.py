@@ -1,5 +1,6 @@
 """BriefAura FastAPI entrypoint deployable on Vercel Python runtime."""
 
+import base64
 import os
 import sys
 import time
@@ -11,12 +12,13 @@ _BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.database.mongo import ensure_indexes
-from app.api import auth, projects, workflow, blueprint
+from app.api import auth, brief, projects, workflow, blueprint
+from app.services.document_service import extract_docx, sanitize_untrusted
 
 app = FastAPI(title=settings.APP_NAME, version="3.0.0")
 
@@ -27,6 +29,15 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Requested-With"],
 )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": message, "detail": exc.detail},
+    )
 
 # Simple per-IP in-memory rate limit bucket (warm container defense; pair with edge WAF in prod)
 _RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
@@ -80,7 +91,24 @@ async def health():
     }
 
 
+@app.post("/api/extract-docx")
+async def extract_docx_endpoint(payload: dict, _user=Depends(auth.require_user)):
+    b64 = payload.get("base64Data")
+    file_name = str(payload.get("fileName") or "document.docx").replace('"', "").replace("<", "").replace(">", "")[:120]
+    if not b64 or not isinstance(b64, str):
+        raise HTTPException(status_code=400, detail="base64Data is required.")
+    try:
+        raw = base64.b64decode(b64)
+        text = extract_docx(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not extract text from DOCX file.")
+    return {"fileName": file_name, "textContent": sanitize_untrusted(text)}
+
+
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+app.include_router(brief.router, prefix="/api/brief", tags=["brief"])
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(workflow.router, prefix="/api/workflow", tags=["workflow"])
 app.include_router(blueprint.router, prefix="/api/blueprint", tags=["blueprint"])
