@@ -1,0 +1,6 @@
+{
+  "name": "BriefAura",
+  "description": "Retro pixel-art AI project requirement discovery studio that transforms vague client ideas into structured, development-ready project blueprints.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

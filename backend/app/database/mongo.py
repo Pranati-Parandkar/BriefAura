@@ -1,0 +1,55 @@
+"""MongoDB Atlas connection manager and collection index initialization."""
+
+from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ASCENDING, IndexModel
+from app.core.config import settings
+
+_client: AsyncIOMotorClient | None = None
+
+
+def get_client() -> AsyncIOMotorClient:
+    global _client
+    if _client is None:
+        if not settings.MONGODB_URI:
+            raise RuntimeError("MONGODB_URI is not configured.")
+        _client = AsyncIOMotorClient(settings.MONGODB_URI)
+    return _client
+
+
+def get_db():
+    return get_client()[settings.MONGODB_DB]
+
+
+def collections():
+    db = get_db()
+    return {
+        "users": db["users"],
+        "sessions": db["sessions"],
+        "projects": db["projects"],
+        "requirements": db["requirements"],
+        "clarification_questions": db["clarification_questions"],
+        "answers": db["answers"],
+        "scenarios": db["scenarios"],
+        "alignments": db["alignments"],
+        "blueprints": db["blueprints"],
+        "workflow_checkpoints": db["workflow_checkpoints"],
+    }
+
+
+async def ensure_indexes():
+    """Create case-insensitive unique indexes on users and project-scoped lookup indexes."""
+    col = collections()
+    await col["users"].create_indexes([
+        IndexModel([("usernameLower", ASCENDING)], unique=True, name="uniq_username_ci"),
+        IndexModel([("emailLower", ASCENDING)], unique=True, name="uniq_email_ci"),
+    ])
+    await col["sessions"].create_index("tokenHash", unique=True)
+    await col["sessions"].create_index("expiresAt", expireAfterSeconds=0)
+    await col["projects"].create_index([("ownerId", ASCENDING), ("updatedAt", ASCENDING)])
+    await col["requirements"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)])
+    await col["clarification_questions"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)])
+    await col["answers"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)])
+    await col["scenarios"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)])
+    await col["alignments"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)])
+    await col["blueprints"].create_index([("projectId", ASCENDING), ("ownerId", ASCENDING)], unique=True)
+    await col["workflow_checkpoints"].create_index([("projectId", ASCENDING), ("updatedAt", ASCENDING)])
