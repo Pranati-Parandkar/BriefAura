@@ -119,7 +119,11 @@ function appendRevision(project: any, actor: 'human' | 'ai', module: string, sum
 }
 
 function getGroqConfig(): { apiKey: string; model: string; timeoutMs: number } {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
+  const stripQuotes = (v: string) =>
+    v.length >= 2 && v[0] === v[v.length - 1] && (v[0] === '"' || v[0] === "'")
+      ? v.slice(1, -1).trim()
+      : v;
+  const apiKey = stripQuotes(process.env.GROQ_API_KEY?.trim() || '');
   if (!apiKey) {
     const err: any = new Error(
       'GROQ_API_KEY is not configured. Please add GROQ_API_KEY to your server environment secrets and restart the server.'
@@ -127,7 +131,7 @@ function getGroqConfig(): { apiKey: string; model: string; timeoutMs: number } {
     err.status = 400;
     throw err;
   }
-  const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
+  const model = stripQuotes(process.env.GROQ_MODEL?.trim() || '') || DEFAULT_GROQ_MODEL;
   const timeoutSec = Number(process.env.GROQ_TIMEOUT_SECONDS || 45);
   const timeoutMs = Number.isFinite(timeoutSec) && timeoutSec >= 5 ? timeoutSec * 1000 : 45000;
   return { apiKey, model, timeoutMs };
@@ -229,11 +233,25 @@ async function callGroqJson(params: {
 Return ONLY a valid JSON object (no markdown fences, no commentary outside JSON) that strictly includes EVERY required key and matches this structure:
 ${params.schemaHint}`;
 
+  let useJsonObject = true;
+
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
       const userContent = retryFeedback
         ? `${params.userPrompt}\n\nPrevious attempt failed validation: ${retryFeedback}\nFix it and return the COMPLETE valid JSON object with every required field.`
         : params.userPrompt;
+      const bodyPayload: Record<string, any> = {
+        model,
+        messages: [
+          { role: 'system', content: systemContent },
+          { role: 'user', content: userContent },
+        ],
+        temperature: 0.2,
+        max_completion_tokens: 6144,
+      };
+      if (useJsonObject) {
+        bodyPayload.response_format = { type: 'json_object' };
+      }
       const response = await fetch(GROQ_API_URL, {
         method: 'POST',
         headers: {
@@ -241,23 +259,28 @@ ${params.schemaHint}`;
           'Content-Type': 'application/json',
         },
         signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: systemContent },
-            { role: 'user', content: userContent },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.2,
-          max_completion_tokens: 6144,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
 
       if (!response.ok) {
         const errBody: any = await response.json().catch(() => ({}));
+        const errCode = String(errBody?.error?.code || '').toLowerCase();
         const apiMessage =
           errBody?.error?.message ||
           `Groq API request failed with HTTP ${response.status}.`;
+        const errLow = `${errCode} ${apiMessage}`.toLowerCase();
+        if (
+          response.status === 400 &&
+          (errLow.includes('json_validate_failed') ||
+            errLow.includes('failed to validate json') ||
+            errLow.includes('failed to generate json') ||
+            errLow.includes('response_format')) &&
+          attempt + 1 < maxRetries
+        ) {
+          useJsonObject = false;
+          retryFeedback = 'Output must be strictly valid JSON matching the requested schema.';
+          continue;
+        }
         const err: any = new Error(apiMessage);
         err.status = response.status;
         if (response.status < 500 && response.status !== 429) {

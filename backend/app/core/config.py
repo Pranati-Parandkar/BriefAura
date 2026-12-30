@@ -22,6 +22,13 @@ def _resolve_origins() -> list[str]:
     return origins
 
 
+def _clean_env(name: str, default: str = "") -> str:
+    val = os.getenv(name, default).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+        val = val[1:-1].strip()
+    return val
+
+
 class Settings:
     APP_NAME: str = "BriefAura API"
     IS_PROD: bool = bool(os.getenv("VERCEL") or os.getenv("ENVIRONMENT", "").lower() == "production")
@@ -29,8 +36,8 @@ class Settings:
     ALLOWED_ORIGINS: list[str] = _resolve_origins()
     MONGODB_URI: str = os.getenv("MONGODB_URI", "")
     MONGODB_DB: str = os.getenv("MONGODB_DB", "briefaura")
-    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
-    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_API_KEY: str = _clean_env("GROQ_API_KEY", "")
+    GROQ_MODEL: str = _clean_env("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
     GROQ_TIMEOUT_SECONDS: float = float(os.getenv("GROQ_TIMEOUT_SECONDS", "45"))
     SESSION_SECRET: str = os.getenv("SESSION_SECRET") or secrets.token_urlsafe(32)
     EMAIL_PROVIDER_API_KEY: str = os.getenv("EMAIL_PROVIDER_API_KEY", "")

@@ -22,11 +22,46 @@ T = TypeVar("T", bound=BaseModel)
 DEFAULT_MAX_COMPLETION_TOKENS = 6144
 
 
+def _clean_model_name(raw: str | None) -> str:
+    val = (raw or "openai/gpt-oss-120b").strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+        val = val[1:-1].strip()
+    return val or "openai/gpt-oss-120b"
+
+
 def _strip_code_fence(raw: str) -> str:
     cleaned = raw.strip()
+    # Remove any <think>...</think> reasoning block if a model emits inline tags
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned)
-    return cleaned.strip()
+    cleaned = cleaned.strip()
+    if cleaned and not cleaned.startswith("{"):
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+    return cleaned
+
+
+def _extract_groq_error_info(exc: Any) -> tuple[str, str]:
+    """Extract (error_code, sanitized_message) from a Groq APIStatusError without leaking keys."""
+    code = ""
+    msg = ""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+        code = str(err_obj.get("code") or "").strip().lower()
+        msg = str(err_obj.get("message") or "").strip()
+    if not msg:
+        msg = str(getattr(exc, "message", "") or "").strip()
+    # Redact anything that resembles an API key or bearer token
+    msg = re.sub(r"gsk_[A-Za-z0-9_-]+", "[REDACTED]", msg)
+    msg = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", msg)
+    msg = re.sub(r"\s+", " ", msg).strip()
+    if len(msg) > 220:
+        msg = msg[:217] + "..."
+    return code, msg
 
 
 class GroqServiceError(RuntimeError):
@@ -40,11 +75,13 @@ class GroqServiceError(RuntimeError):
 
 class GroqService:
     def __init__(self, client: Any | None = None, model: str | None = None) -> None:
-        self.model = (model or settings.GROQ_MODEL or "openai/gpt-oss-120b").strip()
+        self.model = _clean_model_name(model or settings.GROQ_MODEL)
         if client is not None:
             self.client = client
             return
         api_key = settings.GROQ_API_KEY.strip()
+        if len(api_key) >= 2 and api_key[0] == api_key[-1] and api_key[0] in {"'", '"'}:
+            api_key = api_key[1:-1].strip()
         if not api_key:
             raise GroqServiceError(
                 "GROQ_API_KEY is not configured on the server.", status_code=400
@@ -69,25 +106,36 @@ class GroqService:
         """Call Groq chat completions requesting structured JSON with explicit backoff retries."""
         last_error: Exception | None = None
         retry_feedback = ""
+        use_json_object = True
+
+        # Groq requires the word "json" in messages when response_format={"type": "json_object"}
+        safe_system = (
+            system_prompt
+            if "json" in system_prompt.lower() or "json" in user_prompt.lower()
+            else f"{system_prompt}\nRespond ONLY with a valid JSON object."
+        )
 
         for attempt in range(max_retries):
             try:
                 effective_user = (
                     f"{user_prompt}\n\nPrevious attempt failed validation: {retry_feedback}\n"
-                    "Return the COMPLETE valid JSON object with every required field."
+                    "Return ONLY the COMPLETE valid JSON object with every required field."
                     if retry_feedback
                     else user_prompt
                 )
-                completion = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
+                request_kwargs: Dict[str, Any] = {
+                    "model": self.model,
+                    "messages": [
+                        {"role": "system", "content": safe_system},
                         {"role": "user", "content": effective_user},
                     ],
-                    response_format={"type": "json_object"},
-                    temperature=0.2,
-                    max_completion_tokens=max_completion_tokens,
-                )
+                    "temperature": 0.2,
+                    "max_completion_tokens": max_completion_tokens,
+                }
+                if use_json_object:
+                    request_kwargs["response_format"] = {"type": "json_object"}
+
+                completion = self.client.chat.completions.create(**request_kwargs)
                 choice = completion.choices[0] if getattr(completion, "choices", None) else None
                 if choice is None:
                     raise ValueError("Groq returned no completion choices.")
@@ -137,25 +185,72 @@ class GroqService:
 
             except APIStatusError as exc:
                 status_code = int(getattr(exc, "status_code", 502) or 502)
+                err_code, err_msg = _extract_groq_error_info(exc)
+                err_low = f"{err_code} {err_msg}".lower()
+
                 if status_code in (401, 403):
                     raise GroqServiceError(
                         "Unable to authenticate with Groq API. Please verify GROQ_API_KEY in Vercel environment variables.",
                         status_code=401,
                     ) from exc
-                if status_code == 404:
+
+                if status_code == 404 or "model_not_found" in err_low or "does not exist" in err_low:
                     raise GroqServiceError(
-                        f"Configured GROQ_MODEL '{self.model}' is unavailable on this Groq account.",
+                        f"Configured GROQ_MODEL '{self.model}' is unavailable on this Groq account. Set GROQ_MODEL=openai/gpt-oss-120b in Vercel and redeploy.",
                         status_code=400,
                     ) from exc
+
+                if "model_decommissioned" in err_low or "decommissioned" in err_low:
+                    raise GroqServiceError(
+                        f"Configured GROQ_MODEL '{self.model}' has been decommissioned by Groq. Set GROQ_MODEL=openai/gpt-oss-120b in Vercel and redeploy.",
+                        status_code=400,
+                    ) from exc
+
+                # Groq returns HTTP 400 json_validate_failed when JSON mode fails strict validation
+                # (common on reasoning models); retry cleanly without forcing response_format.
+                if status_code == 400 and (
+                    "json_validate_failed" in err_low
+                    or "failed to validate json" in err_low
+                    or "failed to generate json" in err_low
+                    or "response_format" in err_low
+                ):
+                    use_json_object = False
+                    retry_feedback = "Output must be strictly valid JSON matching the requested schema with no extra text."
+                    last_error = GroqServiceError(
+                        "Groq returned invalid JSON for this request. Please try again.",
+                        status_code=502,
+                    )
+                    logger.warning(
+                        "Groq JSON mode rejected (attempt %s/%s, code=%s) — retrying without response_format",
+                        attempt + 1,
+                        max_retries,
+                        err_code or "unknown",
+                    )
+                    if attempt + 1 < max_retries:
+                        continue
+                    raise last_error from exc
+
                 if status_code == 429:
                     last_error = GroqServiceError(
                         "Groq API rate limit reached. Please wait a moment and try again.",
                         status_code=429,
                     )
                 elif status_code < 500:
-                    logger.error("Groq client error (%s): %s", status_code, type(exc).__name__)
+                    if "context_length_exceeded" in err_low or "context length" in err_low or "reduce the length" in err_low:
+                        raise GroqServiceError(
+                            "The project brief or attached document is too large for the model context window. Shorten the text and try again.",
+                            status_code=400,
+                        ) from exc
+                    logger.error(
+                        "Groq client error (%s, code=%s, model=%s): %s",
+                        status_code,
+                        err_code or "unknown",
+                        self.model,
+                        err_msg,
+                    )
+                    detail_suffix = f" ({err_msg})" if err_msg else ""
                     raise GroqServiceError(
-                        "Groq API rejected the request configuration. Please verify GROQ_MODEL and try again.",
+                        f"Groq API rejected the request for model '{self.model}'{detail_suffix}. Verify GROQ_MODEL and try again.",
                         status_code=400,
                     ) from exc
                 else:
